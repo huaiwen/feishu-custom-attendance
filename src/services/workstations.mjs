@@ -1,0 +1,713 @@
+import { randomUUID } from 'node:crypto';
+import { IMU_CLASS_SLOTS, formatPrefixedSeatCode, withTransaction, writeAuditLog } from '../db/index.mjs';
+import { assert, assertObject, cleanText, cleanNumber } from './errors.mjs';
+import { validDate, isoWeekday } from './geo.mjs';
+import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
+import { loadRecordsAndCorrections, evaluateUserDayNodes } from './attendance.mjs';
+
+export const SEAT_TYPE_LABELS = {
+  dedicated: '固定工位',
+  shared: '共享工位',
+  flexible: '临时工位',
+};
+
+export function isoWeekNumber(isoDate) {
+  const d = new Date(`${isoDate}T12:00:00.000Z`);
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  return Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+}
+
+export function courseAppliesOnDate(course, isoDate) {
+  if (course.weekday !== isoWeekday(isoDate)) return false;
+  if (course.week_parity === 'all' || !course.week_parity) return true;
+  const weekNum = isoWeekNumber(isoDate);
+  return course.week_parity === 'odd' ? weekNum % 2 === 1 : weekNum % 2 === 0;
+}
+
+export function parseLayoutJson(raw) {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.cells)) return null;
+    return {
+      cols: Math.max(1, Math.min(16, Number(obj.cols) || 5)),
+      rows: Math.max(1, Math.min(20, Number(obj.rows) || 6)),
+      cells: obj.cells,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocationLayout(db, actor, locationId, input) {
+  assertObject(input);
+  const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId);
+  assert(Boolean(loc), '考勤基地不存在', 404);
+
+  const cols = cleanNumber(Number(input.cols), '网格列数', 1, 16);
+  const rows = cleanNumber(Number(input.rows), '网格行数', 1, 20);
+  assert(Array.isArray(input.cells) && input.cells.length <= 320, '网格元素数量超限');
+
+  const validDeskIds = new Set(
+    db.prepare('SELECT id FROM workstations WHERE location_id = ? AND active = 1').all(locationId).map(r => r.id),
+  );
+
+  const seenDeskIds = new Set();
+  const cleanedCells = input.cells.map(cell => {
+    assertObject(cell, '网格元素格式不正确');
+    const row = cleanNumber(Number(cell.row), '行号', 0, rows - 1);
+    const col = cleanNumber(Number(cell.col), '列号', 0, cols - 1);
+    const rowSpan = cleanNumber(Number(cell.rowSpan ?? 1), '跨行数', 1, rows - row);
+    const colSpan = cleanNumber(Number(cell.colSpan ?? 1), '跨列数', 1, cols - col);
+    const id = cleanText(cell.id || randomUUID(), '元素ID', 80, true);
+
+    if (cell.kind === 'desk') {
+      const workstationId = cleanText(cell.workstationId, '工位', 100, true);
+      assert(validDeskIds.has(workstationId), '排布中包含不属于本基地的工位');
+      assert(!seenDeskIds.has(workstationId), '同一工位不能在排布图中重复放置');
+      seenDeskIds.add(workstationId);
+      return { id, row, col, rowSpan, colSpan, kind: 'desk', workstationId };
+    }
+    assert(cell.kind === 'landmark', '网格元素类型须为工位或地标块');
+    const landmarkType = ['window', 'office', 'door', 'meeting', 'aisle', 'custom'].includes(cell.landmarkType) ? cell.landmarkType : 'custom';
+    const label = cleanText(cell.label, '地标名称', 40, true);
+    return { id, row, col, rowSpan, colSpan, kind: 'landmark', landmarkType, label };
+  });
+
+  const layout = { cols, rows, cells: cleanedCells };
+  db.prepare('UPDATE locations SET layout_json = ?, updated_at = ? WHERE id = ?')
+    .run(JSON.stringify(layout), new Date().toISOString(), locationId);
+
+  writeAuditLog(db, {
+    actorId: actor.userId,
+    actorName: actor.name,
+    action: 'location.layout.update',
+    targetType: 'location',
+    targetId: locationId,
+    summary: `更新「${loc.name}」工位排布图（${cols}×${rows}，共 ${cleanedCells.length} 个元素）`,
+  });
+
+  return layout;
+}
+
+export function listWorkstations(db, { locationId = '', includeInactive = false } = {}) {
+  const where = [];
+  const params = [];
+  if (locationId) { where.push('w.location_id = ?'); params.push(locationId); }
+  if (!includeInactive) where.push('w.active = 1');
+  const sql = `
+    SELECT w.*, l.name AS location_name, l.short_name AS location_short_name,
+           l.seat_prefix AS location_seat_prefix, l.color AS location_color
+    FROM workstations w
+    JOIN locations l ON l.id = w.location_id
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ORDER BY l.created_at ASC, w.sort_order ASC, w.zone ASC, w.code ASC
+  `;
+  const desks = db.prepare(sql).all(...params);
+  const assignRows = db.prepare(`
+    SELECT a.*, u.name AS user_name, u.employee_no, u.member_type, u.active AS user_active
+    FROM workstation_assignments a
+    JOIN users u ON u.id = a.user_id
+    WHERE u.active = 1
+    ORDER BY a.is_primary DESC, a.created_at ASC
+  `).all();
+  const byDesk = new Map();
+  for (const a of assignRows) {
+    if (!byDesk.has(a.workstation_id)) byDesk.set(a.workstation_id, []);
+    byDesk.get(a.workstation_id).push({
+      id: a.id,
+      userId: a.user_id,
+      userName: a.user_name,
+      employeeNo: a.employee_no || '',
+      memberType: a.member_type || 'phd',
+      isPrimary: Boolean(a.is_primary),
+      note: a.note || '',
+    });
+  }
+  return desks.map(d => ({
+    id: d.id,
+    locationId: d.location_id,
+    locationName: d.location_name,
+    locationShortName: d.location_short_name || d.location_name,
+    seatPrefix: d.location_seat_prefix || '',
+    locationColor: d.location_color,
+    zone: d.zone,
+    buildingRoom: d.building_room,
+    code: d.code,
+    displayCode: formatPrefixedSeatCode(d.location_seat_prefix, d.code),
+    seatType: d.seat_type,
+    capacity: d.capacity,
+    sortOrder: d.sort_order,
+    note: d.note,
+    active: Boolean(d.active),
+    assignees: byDesk.get(d.id) || [],
+  }));
+}
+
+export function saveWorkstation(db, actor, id, input) {
+  assertObject(input);
+  const locationId = cleanText(input.locationId, '考勤地点', 100, true);
+  const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId);
+  assert(Boolean(loc), '请选择有效的考勤地点');
+  const code = cleanText(input.code, '工位编号', 40, true);
+  const zone = cleanText(input.zone, '区域/排号', 40);
+  const buildingRoom = cleanText(input.buildingRoom, '房间/楼层', 80);
+  const seatType = input.seatType || 'dedicated';
+  assert(['dedicated', 'shared', 'flexible'].includes(seatType), '工位类型须为固定、共享或临时工位');
+  const capacity = input.capacity === undefined ? 1 : cleanNumber(Number(input.capacity), '同时容纳人数', 1, 20);
+  const sortOrder = input.sortOrder === undefined ? 0 : cleanNumber(Number(input.sortOrder), '排序值', -999, 9999);
+  const note = cleanText(input.note, '备注', 200);
+  const assigneeIds = Array.isArray(input.assigneeIds) ? [...new Set(input.assigneeIds.filter(Boolean))] : null;
+
+  const now = new Date().toISOString();
+  return withTransaction(db, () => {
+    const dup = db.prepare('SELECT id FROM workstations WHERE location_id = ? AND code = ? AND id != ?')
+      .get(locationId, code, id || '');
+    assert(!dup, `该基地已存在工位编号「${code}」`, 409);
+
+    let targetId = id;
+    if (targetId) {
+      assert(Boolean(db.prepare('SELECT id FROM workstations WHERE id = ?').get(targetId)), '工位不存在', 404);
+      db.prepare(`
+        UPDATE workstations SET location_id = ?, zone = ?, building_room = ?, code = ?, seat_type = ?, capacity = ?, sort_order = ?, note = ?, updated_at = ?
+        WHERE id = ?
+      `).run(locationId, zone, buildingRoom, code, seatType, capacity, sortOrder, note, now, targetId);
+    } else {
+      targetId = randomUUID();
+      db.prepare(`
+        INSERT INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(targetId, locationId, zone, buildingRoom, code, seatType, capacity, sortOrder, note, now, now);
+    }
+
+    if (assigneeIds !== null) {
+      db.prepare('DELETE FROM workstation_assignments WHERE workstation_id = ?').run(targetId);
+      const insertAssign = db.prepare(`
+        INSERT INTO workstation_assignments(id, workstation_id, user_id, is_primary, note, created_at)
+        VALUES (?, ?, ?, ?, '', ?)
+      `);
+      for (const uid of assigneeIds) {
+        assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(uid)), '包含无效的绑定成员');
+        const hasPrimary = db.prepare('SELECT 1 FROM workstation_assignments WHERE user_id = ? AND is_primary = 1').get(uid);
+        insertAssign.run(randomUUID(), targetId, uid, hasPrimary ? 0 : 1, now);
+      }
+      if (assigneeIds.length >= 2 && seatType === 'dedicated') {
+        db.prepare("UPDATE workstations SET seat_type = 'shared' WHERE id = ?").run(targetId);
+      }
+    }
+
+    const displayCode = formatPrefixedSeatCode(loc.seat_prefix, code);
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: id ? 'workstation.update' : 'workstation.create',
+      targetType: 'workstation',
+      targetId,
+      summary: `${id ? '更新' : '创建'}工位 ${displayCode}（${SEAT_TYPE_LABELS[seatType]}）`,
+      detail: { locationId, code, displayCode, seatType, assigneeIds },
+    });
+
+    return listWorkstations(db, { locationId }).find(w => w.id === targetId);
+  });
+}
+
+export function batchCreateWorkstations(db, actor, input) {
+  assertObject(input);
+  const locationId = cleanText(input.locationId, '考勤地点', 100, true);
+  const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId);
+  assert(Boolean(loc), '请选择有效的考勤地点');
+  const zone = cleanText(input.zone, '区域/排号', 40);
+  const buildingRoom = cleanText(input.buildingRoom, '房间/楼层', 80);
+  const seatType = input.seatType || 'dedicated';
+  assert(['dedicated', 'shared', 'flexible'].includes(seatType), '工位类型无效');
+  assert(Array.isArray(input.codes) && input.codes.length >= 1 && input.codes.length <= 100, '请输入 1 至 100 个工位编号');
+  const codes = [...new Set(input.codes.map(c => cleanText(c, '工位编号', 40, true)))];
+  const now = new Date().toISOString();
+
+  return withTransaction(db, () => {
+    let created = 0;
+    const stmt = db.prepare(`
+      INSERT OR IGNORE INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, '', 1, ?, ?)
+    `);
+    codes.forEach((code, idx) => {
+      const info = stmt.run(randomUUID(), locationId, zone, buildingRoom, code, seatType, idx * 10, now, now);
+      if (info.changes > 0) created++;
+    });
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: 'workstation.batch_create',
+      targetType: 'workstation',
+      targetId: locationId,
+      summary: `在「${loc.short_name || loc.name}」批量创建 ${created} 个工位`,
+      detail: { locationId, codes },
+    });
+    return { created, totalRequested: codes.length };
+  });
+}
+
+export function deleteWorkstation(db, actor, id) {
+  const ws = db.prepare('SELECT * FROM workstations WHERE id = ?').get(id);
+  assert(Boolean(ws), '工位不存在', 404);
+  return withTransaction(db, () => {
+    // Also clean from location layout_json if placed
+    const loc = db.prepare('SELECT id, layout_json FROM locations WHERE id = ?').get(ws.location_id);
+    const layout = parseLayoutJson(loc?.layout_json);
+    if (layout) {
+      layout.cells = layout.cells.filter(c => !(c.kind === 'desk' && c.workstationId === id));
+      db.prepare('UPDATE locations SET layout_json = ? WHERE id = ?').run(JSON.stringify(layout), loc.id);
+    }
+    db.prepare('DELETE FROM workstation_assignments WHERE workstation_id = ?').run(id);
+    db.prepare('DELETE FROM workstation_bookings WHERE workstation_id = ?').run(id);
+    db.prepare('DELETE FROM workstations WHERE id = ?').run(id);
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: 'workstation.delete',
+      targetType: 'workstation',
+      targetId: id,
+      summary: `删除工位 ${ws.code}`,
+    });
+    return { ok: true };
+  });
+}
+
+export function setUserWorkstations(db, actor, userId, items) {
+  assert(Array.isArray(items), '工位绑定列表格式不正确');
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  assert(Boolean(user), '成员不存在', 404);
+
+  const now = new Date().toISOString();
+  return withTransaction(db, () => {
+    db.prepare('DELETE FROM workstation_assignments WHERE user_id = ?').run(userId);
+    const seen = new Set();
+    let hasPrimary = false;
+
+    const prepared = items.map(item => {
+      assertObject(item);
+      let workstationId = item.workstationId ? cleanText(item.workstationId, '工位', 100) : '';
+      if (!workstationId) {
+        const locationId = cleanText(item.locationId, '考勤地点', 100, true);
+        assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(locationId)), '考勤地点无效');
+        const code = cleanText(item.code || item.seatCode, '工位编号', 40, true);
+        const buildingRoom = cleanText(item.buildingRoom, '房间/区域', 80);
+        const existing = db.prepare('SELECT id FROM workstations WHERE location_id = ? AND code = ?').get(locationId, code);
+        if (existing) {
+          workstationId = existing.id;
+        } else {
+          workstationId = randomUUID();
+          const seatType = ['dedicated', 'shared', 'flexible'].includes(item.seatType) ? item.seatType : 'dedicated';
+          db.prepare(`
+            INSERT INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, active, created_at, updated_at)
+            VALUES (?, ?, '', ?, ?, ?, 1, 0, '', 1, ?, ?)
+          `).run(workstationId, locationId, buildingRoom, code, seatType, now, now);
+        }
+      } else {
+        assert(Boolean(db.prepare('SELECT id FROM workstations WHERE id = ? AND active = 1').get(workstationId)), '选择的工位不存在');
+      }
+      assert(!seen.has(workstationId), '不能重复绑定同一个工位');
+      seen.add(workstationId);
+      const isPrimary = Boolean(item.isPrimary) && !hasPrimary;
+      if (isPrimary) hasPrimary = true;
+      return { workstationId, isPrimary, note: cleanText(item.note, '备注', 200) };
+    });
+
+    if (prepared.length > 0 && !hasPrimary) prepared[0].isPrimary = true;
+
+    const insert = db.prepare(`
+      INSERT INTO workstation_assignments(id, workstation_id, user_id, is_primary, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of prepared) {
+      insert.run(randomUUID(), p.workstationId, userId, p.isPrimary ? 1 : 0, p.note, now);
+      const count = db.prepare('SELECT COUNT(*) AS c FROM workstation_assignments WHERE workstation_id = ?').get(p.workstationId).c;
+      if (count >= 2) {
+        db.prepare("UPDATE workstations SET seat_type = 'shared' WHERE id = ? AND seat_type = 'dedicated'").run(p.workstationId);
+      }
+    }
+
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: 'user.workstations.update',
+      targetType: 'user',
+      targetId: userId,
+      summary: `更新 ${user.name} 的工位绑定（${prepared.length} 个工位）`,
+    });
+
+    return getUserWorkstations(db, userId);
+  });
+}
+
+export function getUserWorkstations(db, userId) {
+  return db.prepare(`
+    SELECT a.id AS assignment_id, a.is_primary, a.note AS assignment_note,
+           w.id AS workstation_id, w.location_id, w.zone, w.building_room, w.code, w.seat_type,
+           l.name AS location_name, l.short_name AS location_short_name, l.seat_prefix AS location_seat_prefix, l.color AS location_color
+    FROM workstation_assignments a
+    JOIN workstations w ON w.id = a.workstation_id AND w.active = 1
+    JOIN locations l ON l.id = w.location_id
+    WHERE a.user_id = ?
+    ORDER BY a.is_primary DESC, a.created_at ASC
+  `).all(userId).map(r => {
+    const displayCode = formatPrefixedSeatCode(r.location_seat_prefix, r.code);
+    return {
+      assignmentId: r.assignment_id,
+      workstationId: r.workstation_id,
+      locationId: r.location_id,
+      locationName: r.location_name,
+      locationShortName: r.location_short_name || r.location_name,
+      seatPrefix: r.location_seat_prefix || '',
+      locationColor: r.location_color,
+      zone: r.zone,
+      buildingRoom: r.building_room,
+      code: r.code,
+      displayCode,
+      seatType: r.seat_type,
+      isPrimary: Boolean(r.is_primary),
+      note: r.assignment_note || '',
+      label: [displayCode, r.building_room].filter(Boolean).join(' · '),
+    };
+  });
+}
+
+export function getUserCourses(db, userId) {
+  return db.prepare(`
+    SELECT * FROM user_courses WHERE user_id = ? ORDER BY weekday ASC, slot_index ASC
+  `).all(userId).map(r => ({
+    id: r.id,
+    userId: r.user_id,
+    weekday: r.weekday,
+    slotIndex: r.slot_index,
+    courseName: r.course_name,
+    classroom: r.classroom,
+    weekParity: r.week_parity,
+    note: r.note,
+  }));
+}
+
+export function saveUserCourses(db, actor, userId, courses) {
+  assert(Array.isArray(courses) && courses.length <= 28, '课表最多包含 28 个时段（周一至周日 × 4 大节）');
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(userId);
+  assert(Boolean(user), '成员不存在', 404);
+
+  const now = new Date().toISOString();
+  const seen = new Set();
+  const cleaned = courses.map(c => {
+    assertObject(c);
+    const weekday = Number(c.weekday);
+    const slotIndex = Number(c.slotIndex);
+    assert(Number.isInteger(weekday) && weekday >= 1 && weekday <= 7, '星期须为 1 至 7');
+    assert(Number.isInteger(slotIndex) && slotIndex >= 1 && slotIndex <= 4, '课节须为 1 至 4 大节');
+    const key = `${weekday}:${slotIndex}`;
+    assert(!seen.has(key), '同一星期同一课节不能重复设置');
+    seen.add(key);
+    const courseName = cleanText(c.courseName, '课程名称', 80, true);
+    const classroom = cleanText(c.classroom, '上课地点', 80);
+    const weekParity = ['all', 'odd', 'even'].includes(c.weekParity) ? c.weekParity : 'all';
+    const note = cleanText(c.note, '备注', 120);
+    return { weekday, slotIndex, courseName, classroom, weekParity, note };
+  });
+
+  return withTransaction(db, () => {
+    db.prepare('DELETE FROM user_courses WHERE user_id = ?').run(userId);
+    const stmt = db.prepare(`
+      INSERT INTO user_courses(id, user_id, weekday, slot_index, course_name, classroom, week_parity, note, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const c of cleaned) {
+      stmt.run(randomUUID(), userId, c.weekday, c.slotIndex, c.courseName, c.classroom, c.weekParity, c.note, now, now);
+    }
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: 'user.courses.update',
+      targetType: 'user',
+      targetId: userId,
+      summary: `更新 ${user.name} 的课表（${cleaned.length} 节课程）`,
+    });
+    return getUserCourses(db, userId);
+  });
+}
+
+export function createWorkstationBooking(db, actor, userId, input) {
+  assertObject(input);
+  const workstationId = cleanText(input.workstationId, '工位', 100, true);
+  const date = cleanText(input.date, '日期', 20, true);
+  assert(validDate(date), '日期格式须为 YYYY-MM-DD');
+  const period = ['am', 'pm', 'full'].includes(input.period) ? input.period : 'full';
+  const note = cleanText(input.note, '备注', 120);
+
+  const ws = db.prepare(`
+    SELECT w.*, l.seat_prefix FROM workstations w JOIN locations l ON l.id = w.location_id
+    WHERE w.id = ? AND w.active = 1
+  `).get(workstationId);
+  assert(Boolean(ws), '所选工位不存在', 404);
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(userId);
+  assert(Boolean(user), '成员不存在', 404);
+
+  const conflictPeriods = period === 'full' ? ['am', 'pm', 'full'] : [period, 'full'];
+  const placeholders = conflictPeriods.map(() => '?').join(',');
+
+  return withTransaction(db, () => {
+    const existing = db.prepare(`
+      SELECT b.*, u.name AS user_name FROM workstation_bookings b
+      JOIN users u ON u.id = b.user_id
+      WHERE b.workstation_id = ? AND b.date = ? AND b.period IN (${placeholders})
+    `).get(workstationId, date, ...conflictPeriods);
+    assert(!existing, `该工位在所选时段已被 ${existing?.user_name || '其他成员'} 预约`, 409);
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO workstation_bookings(id, workstation_id, user_id, date, period, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, workstationId, userId, date, period, note, now);
+
+    const displayCode = formatPrefixedSeatCode(ws.seat_prefix, ws.code);
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: 'workstation.book',
+      targetType: 'workstation_booking',
+      targetId: id,
+      summary: `${user.name} 认领工位 ${displayCode}（${date} ${period === 'am' ? '上午' : period === 'pm' ? '下午' : '全天'}）`,
+    });
+    return db.prepare('SELECT * FROM workstation_bookings WHERE id = ?').get(id);
+  });
+}
+
+export function cancelWorkstationBooking(db, actor, bookingId, canManageAll = false) {
+  const row = db.prepare('SELECT * FROM workstation_bookings WHERE id = ?').get(bookingId);
+  assert(Boolean(row), '工位预约不存在', 404);
+  assert(canManageAll || row.user_id === actor.userId, '只能取消自己的工位预约', 403);
+  db.prepare('DELETE FROM workstation_bookings WHERE id = ?').run(bookingId);
+  return { ok: true };
+}
+
+/**
+ * Live workstation occupancy, online/offline status & floorplan board.
+ * Color states per desk:
+ * - online: assigned or booked user is currently online (normal punch in period)
+ * - late: punched in period, but late or early
+ * - missing: scheduled for this desk/period and overdue without coming online (未上线!)
+ * - conflict: > capacity active users scheduled on a shared desk simultaneously
+ * - expected: scheduled & no class, waiting to come online (待上线)
+ * - available_temp: assigned users are all in class / on leave / rest -> temporarily free!
+ * - available: flexible / unassigned seat ready to book
+ */
+export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, now = new Date()) {
+  assert(validDate(date), '日期格式须为 YYYY-MM-DD');
+  assert(period === 'am' || period === 'pm', '时段须为 am（上午）或 pm（下午）');
+
+  const location = locationId
+    ? db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId)
+    : null;
+
+  const desks = listWorkstations(db, { locationId });
+  const deskIds = desks.map(d => d.id);
+  const userIdsSet = new Set();
+  for (const d of desks) for (const a of d.assignees) userIdsSet.add(a.userId);
+
+  const bookings = deskIds.length
+    ? db.prepare(`
+        SELECT b.*, u.name AS user_name, u.employee_no, u.member_type
+        FROM workstation_bookings b
+        JOIN users u ON u.id = b.user_id
+        WHERE b.date = ? AND b.period IN (?, 'full') AND b.workstation_id IN (${deskIds.map(() => '?').join(',')})
+      `).all(date, period, ...deskIds)
+    : [];
+  for (const b of bookings) userIdsSet.add(b.user_id);
+
+  const userIds = [...userIdsSet];
+  const usersById = new Map(
+    userIds.length
+      ? db.prepare(`SELECT * FROM users WHERE id IN (${userIds.map(() => '?').join(',')})`).all(...userIds).map(u => [u.id, u])
+      : [],
+  );
+
+  const ctx = loadScheduleContext(db, userIds, date, date);
+  const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, userIds, date, date);
+
+  const targetSlots = IMU_CLASS_SLOTS.filter(s => s.period === period);
+  const periodCoursesFor = userId => {
+    const all = ctx.coursesByUser.get(userId) || [];
+    return all
+      .filter(c => courseAppliesOnDate(c, date) && targetSlots.some(s => s.index === c.slot_index))
+      .map(c => {
+        const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
+        return { slotIndex: c.slot_index, slotLabel: slot?.label || '', start: slot?.start || '', end: slot?.end || '', courseName: c.course_name, classroom: c.classroom };
+      });
+  };
+
+  const evaluateOccupant = (user, deskLocationId) => {
+    const courses = periodCoursesFor(user.id);
+    const daySchedule = resolveUserDaySchedule(user, date, ctx);
+    const nodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
+    const periodSegs = daySchedule.segments.filter(s => (period === 'am' ? s.start < '13:00' : s.start >= '13:00'));
+    const periodNodes = nodes.filter(n => (period === 'am' ? n.scheduledStart < '13:00' : n.scheduledStart >= '13:00'));
+
+    const inNode = periodNodes.find(n => n.kind === 'in');
+    const outNode = periodNodes.find(n => n.kind === 'out');
+    const punchedNode = inNode?.record ? inNode : outNode?.record ? outNode : null;
+    const hasMissing = periodNodes.some(n => n.status === 'missing');
+    const hasAbnormal = periodNodes.some(n => n.status === 'late' || n.status === 'early');
+    const onLeave = periodNodes.length > 0 && periodNodes.every(n => n.status === 'on_leave');
+    const inClass = (courses.length > 0 || (periodNodes.length > 0 && periodNodes.every(n => n.status === 'in_class'))) && !punchedNode;
+    const atThisLocation = periodSegs.some(s => s.locationId === deskLocationId);
+
+    let presence = 'rest';
+    let presenceLabel = '无排班';
+    let onlineAt = punchedNode?.record?.punchedAt || null;
+
+    if (user.exempt_attendance) {
+      presence = 'exempt';
+      presenceLabel = '免登';
+    } else if (punchedNode && hasAbnormal) {
+      presence = 'late';
+      presenceLabel = inNode?.status === 'late' ? '晚到在线' : '提前下线';
+    } else if (punchedNode) {
+      presence = 'online';
+      presenceLabel = '在线';
+    } else if (onLeave) {
+      presence = 'on_leave';
+      presenceLabel = '已请假';
+    } else if (inClass) {
+      presence = 'in_class';
+      presenceLabel = `上课中 · ${courses[0]?.courseName || '已标课程'}`;
+    } else if (atThisLocation && hasMissing) {
+      presence = 'missing';
+      presenceLabel = '未上线';
+    } else if (atThisLocation) {
+      presence = 'expected';
+      presenceLabel = '待上线';
+    } else if (periodSegs.length > 0) {
+      presence = 'other_site';
+      presenceLabel = `今日在 ${periodSegs[0].locationShortName}`;
+    }
+
+    return {
+      userId: user.id,
+      userName: user.name,
+      employeeNo: user.employee_no || '',
+      memberType: user.member_type || 'phd',
+      presence,
+      presenceLabel,
+      onlineAt,
+      courses,
+      occupying: ['online', 'late', 'missing', 'expected'].includes(presence),
+    };
+  };
+
+  const bookingsByDesk = new Map();
+  for (const b of bookings) {
+    if (!bookingsByDesk.has(b.workstation_id)) bookingsByDesk.set(b.workstation_id, []);
+    const bUser = usersById.get(b.user_id);
+    const bState = bUser ? evaluateOccupant(bUser, locationId || '') : null;
+    bookingsByDesk.get(b.workstation_id).push({
+      id: b.id,
+      userId: b.user_id,
+      userName: b.user_name,
+      employeeNo: b.employee_no || '',
+      period: b.period,
+      note: b.note || '',
+      presence: bState?.presence || 'expected',
+      onlineAt: bState?.onlineAt || null,
+    });
+  }
+
+  let conflictCount = 0;
+  let onlineCount = 0;
+  let missingCount = 0;
+  let occupiedCount = 0;
+  let availableCount = 0;
+  let tempFreedCount = 0;
+
+  const items = desks.map(desk => {
+    const assigneeStates = desk.assignees
+      .map(a => usersById.get(a.userId))
+      .filter(Boolean)
+      .map(u => evaluateOccupant(u, desk.locationId));
+
+    const deskBookings = bookingsByDesk.get(desk.id) || [];
+    const activeAssignees = assigneeStates.filter(s => s.occupying);
+    const totalActive = activeAssignees.length + deskBookings.length;
+
+    const anyOnline = activeAssignees.some(s => s.presence === 'online') || deskBookings.some(b => b.presence === 'online');
+    const anyLate = activeAssignees.some(s => s.presence === 'late') || deskBookings.some(b => b.presence === 'late');
+    const anyMissing = activeAssignees.some(s => s.presence === 'missing') || deskBookings.some(b => b.presence === 'missing');
+
+    let status;
+    let statusLabel;
+    let canBook = false;
+
+    if (totalActive > desk.capacity) {
+      status = 'conflict';
+      statusLabel = `共享冲突（${totalActive} 人同用）`;
+      conflictCount++;
+    } else if (totalActive > 0) {
+      occupiedCount++;
+      const who = [...activeAssignees.map(a => a.userName), ...deskBookings.map(b => `${b.userName}(临时)`)];
+      if (anyLate) {
+        status = 'late';
+        statusLabel = `晚到/提前下线 · ${who.join('、')}`;
+        onlineCount++;
+      } else if (anyOnline) {
+        status = 'online';
+        statusLabel = `在线 · ${who.join('、')}`;
+        onlineCount++;
+      } else if (anyMissing) {
+        status = 'missing';
+        statusLabel = `未上线 · ${who.join('、')}`;
+        missingCount++;
+      } else {
+        status = 'expected';
+        statusLabel = `待上线 · ${who.join('、')}`;
+      }
+    } else if (desk.assignees.length > 0) {
+      status = 'available_temp';
+      statusLabel = '成员上课中/请假 · 临时空闲';
+      canBook = true;
+      tempFreedCount++;
+      availableCount++;
+    } else {
+      status = 'available';
+      statusLabel = desk.seatType === 'flexible' ? '临时工位 · 空闲可认领' : '空闲未分配';
+      canBook = true;
+      availableCount++;
+    }
+
+    return {
+      ...desk,
+      status,
+      statusLabel,
+      canBook,
+      assigneeStates,
+      bookings: deskBookings,
+    };
+  });
+
+  return {
+    locationId: locationId || '',
+    locationName: location?.name || '全部基地',
+    locationShortName: location?.short_name || location?.name || '全部基地',
+    seatPrefix: location?.seat_prefix || '',
+    layout: location ? parseLayoutJson(location.layout_json) : null,
+    date,
+    period,
+    slots: IMU_CLASS_SLOTS,
+    summary: {
+      total: items.length,
+      online: onlineCount,
+      missing: missingCount,
+      occupied: occupiedCount,
+      available: availableCount,
+      tempFreed: tempFreedCount,
+      conflict: conflictCount,
+    },
+    workstations: items,
+  };
+}

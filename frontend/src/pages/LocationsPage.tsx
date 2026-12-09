@@ -1,0 +1,229 @@
+import React, { useEffect, useState } from 'react';
+import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair } from 'lucide-react';
+import { api } from '../api/client';
+import type { BootstrapData, LocationItem } from '../types';
+import { Drawer } from '../components/Drawer';
+import { AmapPicker } from '../components/AmapPicker';
+
+interface Props {
+  boot: BootstrapData;
+  onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
+}
+
+export function LocationsPage({ boot, onToast }: Props) {
+  const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [drawerItem, setDrawerItem] = useState<any>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [name, setName] = useState('');
+  const [shortName, setShortName] = useState('');
+  const [seatPrefix, setSeatPrefix] = useState('');
+  const [address, setAddress] = useState('');
+  const [latitude, setLatitude] = useState<number | ''>('');
+  const [longitude, setLongitude] = useState<number | ''>('');
+  const [radius, setRadius] = useState(200);
+  const [indoorTolerant, setIndoorTolerant] = useState(true);
+  const [color, setColor] = useState('#3370ff');
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await api<{ locations: LocationItem[] }>('/api/locations');
+      setLocations(res.locations);
+    } catch (e: any) {
+      onToast(e.message || '加载地点失败', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const openEdit = (loc?: LocationItem) => {
+    setDrawerItem(loc || { isNew: true });
+    setName(loc?.name || '');
+    setShortName(loc?.shortName || '');
+    setSeatPrefix(loc?.seatPrefix || '');
+    setAddress(loc?.address || '');
+    setLatitude(loc ? loc.latitude : '');
+    setLongitude(loc ? loc.longitude : '');
+    setRadius(loc?.radius ?? 200);
+    setIndoorTolerant(loc ? loc.indoorTolerant : true);
+    setColor(loc?.color || '#3370ff');
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (latitude === '' || longitude === '') return onToast('请在地图上选点或填写经纬度坐标', 'error');
+    setSaving(true);
+    try {
+      const payload = {
+        name, shortName, seatPrefix, address,
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        radius: Number(radius),
+        coordinateSystem: 'gcj02',
+        indoorTolerant,
+        color,
+      };
+      if (drawerItem?.isNew) {
+        await api('/api/locations', payload, 'POST');
+        onToast('考勤基地已添加', 'success');
+      } else {
+        await api(`/api/locations/${encodeURIComponent(drawerItem.id)}`, payload, 'PATCH');
+        onToast('考勤基地已更新', 'success');
+      }
+      setDrawerItem(null);
+      await load();
+    } catch (err: any) {
+      onToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (loc: LocationItem) => {
+    if (!confirm(`确定移除考勤地点「${loc.name}」吗？历史上下线记录会保留。`)) return;
+    try {
+      await api(`/api/locations/${encodeURIComponent(loc.id)}`, {}, 'DELETE');
+      onToast('已删除考勤地点', 'success');
+      await load();
+    } catch (err: any) {
+      onToast(err.message, 'error');
+    }
+  };
+
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+        <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+          管理内蒙古大学计算机学院、纪检监察大数据中心、呼和浩特市大数据服务中心等基地围栏与室内 GPS 宽容策略。
+        </p>
+        <button className="ud-btn primary" onClick={() => openEdit()}>
+          <Plus size={14} />新增基地 / 地点
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>加载中…</div></div>
+      ) : locations.length === 0 ? (
+        <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>尚未添加考勤地点，请先点击右上角新增。</div></div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 14 }}>
+          {locations.map(loc => (
+            <div key={loc.id} className="ud-card" style={{ display: 'flex', flexDirection: 'column' }}>
+              <div className="ud-card-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span style={{ width: 10, height: 10, borderRadius: 3, background: loc.color, flexShrink: 0 }} />
+                  <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{loc.name}</h3>
+                </div>
+                <span className="ud-tag gray">{loc.shortName}</span>
+              </div>
+              <div className="ud-card-body" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 13, color: 'var(--ink-secondary)', display: 'flex', gap: 6 }}>
+                  <MapPin size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{loc.address || '未填写详细地址'}</span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {loc.seatPrefix && <span className="ud-tag purple">前缀 {loc.seatPrefix}</span>}
+                  <span className="ud-tag blue tabular">围栏半径 {loc.radius} 米</span>
+                  <span className={`ud-tag ${loc.indoorTolerant ? 'green' : 'gray'}`}>
+                    <ShieldCheck size={12} />{loc.indoorTolerant ? '室内 GPS 宽容' : '严格围栏'}
+                  </span>
+                  <span className="ud-tag gray">
+                    <Armchair size={12} />{loc.workstationCount} 个工位
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                  <button className="ud-btn text sm" onClick={() => openEdit(loc)}><Edit3 size={13} />编辑</button>
+                  <button className="ud-btn text sm" style={{ color: 'var(--red-ink)' }} onClick={() => handleDelete(loc)}><Trash2 size={13} />删除</button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Drawer
+        open={Boolean(drawerItem)}
+        title={drawerItem?.isNew ? '新增考勤地点' : `编辑地点 · ${drawerItem?.name}`}
+        onClose={() => setDrawerItem(null)}
+        footer={
+          <>
+            <button type="button" className="ud-btn" onClick={() => setDrawerItem(null)}>取消</button>
+            <button type="submit" form="loc-form" className="ud-btn primary" disabled={saving}>保存地点</button>
+          </>
+        }
+      >
+        <form id="loc-form" onSubmit={handleSave}>
+          <AmapPicker
+            mode={boot.mode}
+            mapConfigured={boot.integration.mapConfigured}
+            latitude={latitude}
+            longitude={longitude}
+            radius={radius}
+            onSelect={patch => {
+              setLatitude(patch.latitude);
+              setLongitude(patch.longitude);
+              if (patch.name && !name) setName(patch.name);
+              if (patch.address && !address) setAddress(patch.address);
+            }}
+          />
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 0.8fr', gap: 10 }}>
+            <div className="ud-field">
+              <label className="ud-field-label">基地全称 *</label>
+              <input className="ud-input" value={name} onChange={e => setName(e.target.value)} required placeholder="如：内蒙古大学北校区计算机学院" />
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">看板简称</label>
+              <input className="ud-input" value={shortName} onChange={e => setShortName(e.target.value)} placeholder="如：计算机学院" />
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">工位前缀</label>
+              <input className="ud-input" value={seatPrefix} onChange={e => setSeatPrefix(e.target.value.toUpperCase())} placeholder="如 IMU / JJ / BD" maxLength={12} />
+            </div>
+          </div>
+
+          <div className="ud-field">
+            <label className="ud-field-label">详细地址</label>
+            <input className="ud-input" value={address} onChange={e => setAddress(e.target.value)} placeholder="街道门牌或楼栋说明" />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="ud-field">
+              <label className="ud-field-label">纬度（GCJ-02）*</label>
+              <input type="number" step="0.000001" className="ud-input tabular" value={latitude} onChange={e => setLatitude(e.target.value === '' ? '' : Number(e.target.value))} required />
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">经度（GCJ-02）*</label>
+              <input type="number" step="0.000001" className="ud-input tabular" value={longitude} onChange={e => setLongitude(e.target.value === '' ? '' : Number(e.target.value))} required />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="ud-field">
+              <label className="ud-field-label">有效围栏半径（米）*</label>
+              <input type="number" min={10} max={5000} className="ud-input tabular" value={radius} onChange={e => setRadius(Number(e.target.value))} required />
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">标识颜色</label>
+              <input type="color" className="ud-input" style={{ height: 36, padding: 3 }} value={color} onChange={e => setColor(e.target.value)} />
+            </div>
+          </div>
+
+          <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500, cursor: 'pointer' }}>
+              <input type="checkbox" checked={indoorTolerant} onChange={e => setIndoorTolerant(e.target.checked)} />
+              <span>开启室内 GPS 宽容模式（推荐）</span>
+            </label>
+            <p className="ud-field-hint" style={{ marginTop: 4 }}>
+              教学楼、实验楼与大数据中心室内 GPS 误差常在 40–150m。开启后放宽误差上限并给予可控距离缓冲，同时记录真实距离与误差供审计。
+            </p>
+          </div>
+        </form>
+      </Drawer>
+    </div>
+  );
+}

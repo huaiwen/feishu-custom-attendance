@@ -1,0 +1,269 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openDatabase, formatPrefixedSeatCode } from '../src/db/index.mjs';
+import { evaluateLocation, isoWeekday } from '../src/services/geo.mjs';
+import {
+  saveWorkstation, saveLocationLayout, saveUserCourses,
+  createWorkstationBooking, buildWorkstationBoard,
+} from '../src/services/workstations.mjs';
+import {
+  submitPunch, createCorrectionRequest, reviewCorrectionRequest,
+  adminDirectCorrect, buildAttendanceReport, formatReportCsv,
+} from '../src/services/attendance.mjs';
+import { applyDirectorySync } from '../src/services/feishu-api.mjs';
+import { createReminderService } from '../src/services/reminders.mjs';
+import { createWorkflowService } from '../src/services/workflows.mjs';
+
+const actor = { userId: 'demo-admin', name: '张老师（演示）' };
+
+test('工位前缀拼接：自动拼接且不重复叠加', () => {
+  assert.equal(formatPrefixedSeatCode('IMU', 'F2'), 'IMU-F2');
+  assert.equal(formatPrefixedSeatCode('imu', 'T1'), 'IMU-T1');
+  assert.equal(formatPrefixedSeatCode('IMU', 'IMU-A1'), 'IMU-A1');
+  assert.equal(formatPrefixedSeatCode('', 'A1'), 'A1');
+});
+
+test('GPS 定位判定：室内宽容模式允许合理室内误差，严格模式拒绝且远距离始终拒绝', () => {
+  const now = new Date('2026-12-09T01:00:00Z');
+  const locTolerant = {
+    name: '计算机学院', latitude: 40.814426, longitude: 111.689252,
+    radius: 100, coordinate_system: 'gcj02', indoor_tolerant: 1,
+  };
+  const locStrict = { ...locTolerant, indoor_tolerant: 0 };
+
+  // Slightly offset (~55m) with 85m indoor GPS accuracy: fails strict, passes indoor-tolerant!
+  const indoorFix = {
+    latitude: 40.81492, longitude: 111.689252, accuracy: 85,
+    coordinateSystem: 'gcj02', locatedAt: now.toISOString(),
+  };
+  const res = evaluateLocation(locTolerant, indoorFix, now);
+  assert.equal(res.gpsTolerantUsed, true);
+  assert.ok(res.distance > 40 && res.distance < 70);
+
+  assert.throws(() => evaluateLocation(locStrict, indoorFix, now), /有效围栏范围内/);
+
+  // Far away (~1.1 km) must always be rejected even with indoor_tolerant = 1
+  const farFix = {
+    latitude: 40.824426, longitude: 111.689252, accuracy: 20,
+    coordinateSystem: 'gcj02', locatedAt: now.toISOString(),
+  };
+  assert.throws(() => evaluateLocation(locTolerant, farFix, now), /有效围栏范围内/);
+});
+
+test('严格零宽限上下线判定与防重复提交', () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const nowLate = new Date('2026-12-09T09:01:00+08:00'); // 1 minute past 09:00 => late (晚到)
+  // Ensure 2026-12-09 is a weekday (Wednesday)
+  assert.equal(isoWeekday('2026-12-09'), 3);
+
+  const r1 = submitPunch(db, {
+    userId: 'demo-stu3', // Fan Haipeng -> IMU-F1
+    date: '2026-12-09',
+    segmentIndex: 0,
+    kind: 'in',
+    locationInput: {
+      latitude: 40.814426, longitude: 111.689252, accuracy: 15,
+      coordinateSystem: 'gcj02', locatedAt: nowLate.toISOString(),
+    },
+    source: 'demo',
+    now: nowLate,
+  });
+  assert.equal(r1.record.status, 'late');
+  assert.ok(r1.record.workstation_label.startsWith('IMU-F1'));
+
+  // Duplicate submission must fail with 409
+  assert.throws(() => submitPunch(db, {
+    userId: 'demo-stu3',
+    date: '2026-12-09',
+    segmentIndex: 0,
+    kind: 'in',
+    locationInput: {
+      latitude: 40.814426, longitude: 111.689252, accuracy: 15,
+      coordinateSystem: 'gcj02', locatedAt: nowLate.toISOString(),
+    },
+    source: 'demo',
+    now: nowLate,
+  }), /请勿重复提交/);
+});
+
+test('IMU 7x4 课表联动考勤（上课中免登）+ 共享工位冲突/临时空闲推演 + 房间排布图', () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const wednesday = '2026-12-09';
+  // Clear seeded courses for stu1 & stu2 so we test cleanly on Wednesday (weekday=3)
+  saveUserCourses(db, actor, 'demo-stu1', [
+    { weekday: 3, slotIndex: 1, courseName: '机器学习前沿', classroom: '主楼 302', weekParity: 'all' },
+  ]);
+  saveUserCourses(db, actor, 'demo-stu2', []);
+
+  // At 09:30 AM: stu1 is in class (上课中), stu2 is expected on shared desk IMU-F2 => NO conflict!
+  const boardAm = buildWorkstationBoard(db, { locationId: 'loc-imu-cs', date: wednesday, period: 'am' }, new Date('2026-12-09T09:30:00+08:00'));
+  assert.equal(boardAm.seatPrefix, 'IMU');
+  assert.ok(boardAm.layout && boardAm.layout.cells.length > 0);
+  const f2 = boardAm.workstations.find(w => w.code === 'F2');
+  assert.equal(f2.displayCode, 'IMU-F2');
+  assert.equal(f2.status, 'expected'); // Only stu2 occupying
+  assert.equal(f2.assigneeStates.find(s => s.userId === 'demo-stu1').presence, 'in_class');
+
+  // At 15:00 PM: NEITHER stu1 nor stu2 has PM class => shared desk IMU-F2 reports CONFLICT!
+  const boardPm = buildWorkstationBoard(db, { locationId: 'loc-imu-cs', date: wednesday, period: 'pm' }, new Date('2026-12-09T15:00:00+08:00'));
+  const f2Pm = boardPm.workstations.find(w => w.code === 'F2');
+  assert.equal(f2Pm.status, 'conflict');
+
+  // stu1 books temporary desk IMU-T1 for PM
+  const t1 = boardPm.workstations.find(w => w.code === 'T1');
+  assert.equal(t1.displayCode, 'IMU-T1');
+  assert.equal(t1.canBook, true);
+  createWorkstationBooking(db, actor, 'demo-stu1', { workstationId: t1.id, date: wednesday, period: 'pm' });
+
+  // Report for Wednesday shows stu1 AM as in_class (上课中), NOT missing!
+  const users = db.prepare('SELECT * FROM users WHERE id = ?').all('demo-stu1');
+  const rep = buildAttendanceReport(db, users, { from: wednesday, to: wednesday }, new Date('2026-12-09T20:00:00+08:00'));
+  const amIn = rep.nodes.find(n => n.segmentIndex === 0 && n.kind === 'in');
+  assert.equal(amIn.status, 'in_class');
+  assert.equal(amIn.courses[0].courseName, '机器学习前沿');
+
+  const csv = formatReportCsv(rep);
+  assert.ok(csv.includes('上课中'));
+  assert.ok(csv.includes('IMU-F2'));
+  assert.ok(csv.includes('IMU-T1'));
+
+  // Test saving a custom floorplan layout
+  const savedLayout = saveLocationLayout(db, actor, 'loc-imu-cs', {
+    cols: 4,
+    rows: 3,
+    cells: [
+      { id: 'w1', row: 0, col: 0, rowSpan: 2, colSpan: 1, kind: 'landmark', landmarkType: 'window', label: '窗户' },
+      { id: 'd1', row: 0, col: 1, rowSpan: 1, colSpan: 1, kind: 'desk', workstationId: f2.id },
+      { id: 'o1', row: 2, col: 0, rowSpan: 1, colSpan: 4, kind: 'landmark', landmarkType: 'office', label: '办公室' },
+    ],
+  });
+  assert.equal(savedLayout.cells.length, 3);
+});
+
+test('补登申诉与管理员人工修正全流程 + 报告统计超31天', () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const pastDay = '2026-12-08'; // Tuesday
+  const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu3');
+  const now = new Date('2026-12-09T10:00:00+08:00');
+
+  const req = createCorrectionRequest(db, stu, {
+    date: pastDay, segmentIndex: 0, kind: 'in',
+    reasonType: 'gps_drift', reasonDetail: '实验室 402 室内定位漂移', requestedTime: '08:55',
+  }, now);
+  assert.equal(req.status, 'pending');
+
+  const reviewed = reviewCorrectionRequest(db, actor, req.id, { decision: 'approved', reviewNote: '核实在岗同意补登' }, now);
+  assert.equal(reviewed.status, 'approved');
+
+  // Verify report reflects corrected normal node & supports > 31 days (e.g. 60 days)
+  const rep = buildAttendanceReport(db, [stu], { from: '2026-10-15', to: '2026-12-10' }, now);
+  const fixedNode = rep.nodes.find(n => n.date === pastDay && n.segmentIndex === 0 && n.kind === 'in');
+  assert.equal(fixedNode.status, 'normal');
+  assert.equal(fixedNode.record.source, 'manual_correction');
+
+  // Admin direct correction
+  adminDirectCorrect(db, actor, {
+    userId: 'demo-stu3', date: pastDay, segmentIndex: 0, kind: 'out', status: 'normal', note: '现场确认下线',
+  }, now);
+  const rep2 = buildAttendanceReport(db, [stu], { from: pastDay, to: pastDay }, now);
+  assert.equal(rep2.nodes.find(n => n.segmentIndex === 0 && n.kind === 'out').status, 'normal');
+});
+
+test('请假审批自动免登 + 未匹配成员审批不再静默丢弃且同步后自动回绑 + 230013 熔断', async () => {
+  const db = openDatabase(':memory:', { mode: 'feishu', seedDemo: false });
+  const config = {
+    mode: 'feishu',
+    baseUrl: 'https://14.103.72.107:8443',
+    appId: 'cli_test',
+    appSecret: 'secret',
+    adminOpenIds: ['ou_admin001'],
+    remindersEnabled: true,
+    workflows: {
+      enabled: true,
+      definitions: {
+        leave: { code: 'LEAVE_CODE', id: '1001' },
+        overtime: { code: 'OT_CODE', id: '1002' },
+      },
+      appToken: 'appToken12345',
+      tableId: 'tblTable12345',
+    },
+  };
+
+  // Mock Feishu SDK returning a leave approval for a user NOT YET imported into local DB!
+  const mockApi = {
+    subscribe: async () => ({}),
+    send: async () => 'om_msg1',
+    archive: async () => 'rec_1',
+    instance: async id => ({
+      instance_code: id,
+      approval_code: 'LEAVE_CODE',
+      open_id: 'ou_newstu99',
+      user_name: '新同学',
+      status: 'APPROVED',
+      form: JSON.stringify([{
+        type: 'dateInterval',
+        value: { start: '2026-12-09T08:00:00+08:00', end: '2026-12-09T18:30:00+08:00' },
+      }]),
+    }),
+  };
+
+  const wf = createWorkflowService({ db, config, api: mockApi });
+  wf.acceptApprovalEvent({ approval_code: 'LEAVE_CODE', instance_code: 'INST_001', status: 'APPROVED', event_id: 'ev1' });
+  await wf.run();
+
+  // MUST NOT be silently dropped!
+  const stored = db.prepare('SELECT * FROM approval_requests WHERE id = ?').get('INST_001');
+  assert.ok(stored);
+  assert.equal(stored.user_id, null);
+  assert.equal(stored.status, 'APPROVED');
+
+  // Now sync & import ou_newstu99 via Feishu directory -> approval automatically rebinds!
+  const syncRes = applyDirectorySync(db, {
+    departments: [{ id: 'od_1', name: '博士研究生', parentId: '', memberCount: 1 }],
+    users: [{
+      openId: 'ou_newstu99', unionId: 'on_1', userId: 'u_1', name: '新同学', enName: '',
+      avatarUrl: '', employeeNo: 'D2026001', departmentIds: ['od_1'], departmentPath: '博士研究生',
+      jobTitle: '', feishuWorkStation: '', feishuStatus: 'active',
+    }],
+    capabilities: { employeeNoSynced: true, departmentIdsSynced: true, employmentInfoSynced: false },
+  }, { userId: null, name: '系统' }, { importOpenIds: ['ou_newstu99'], targetGroupId: 'default-group', adminOpenIds: ['ou_admin001'] });
+  assert.equal(syncRes.reboundApprovals, 1);
+
+  const rebound = db.prepare('SELECT * FROM approval_requests WHERE id = ?').get('INST_001');
+  assert.ok(rebound.user_id);
+
+  // Verify leave auto-exempts attendance on 2026-12-09!
+  db.prepare(`
+    INSERT INTO locations(id, name, short_name, seat_prefix, latitude, longitude, radius, created_at, updated_at)
+    VALUES ('loc1', '计算机学院', '计算机学院', 'IMU', 40.81, 111.68, 200, '2026-12-01', '2026-12-01')
+  `).run();
+  db.prepare(`
+    INSERT INTO schedule_rules(id, scope_type, scope_id, name, weekdays_json, segments_json, active, created_at, updated_at)
+    VALUES ('r1', 'group', 'default-group', '工作日', '[1,2,3,4,5]', '[{"start":"09:00","end":"12:00","locationMode":"fixed","locationId":"loc1"}]', 1, '2026-12-01', '2026-12-01')
+  `).run();
+
+  const u = db.prepare('SELECT * FROM users WHERE open_id = ?').get('ou_newstu99');
+  const rep = buildAttendanceReport(db, [u], { from: '2026-12-09', to: '2026-12-09' }, new Date('2026-12-09T20:00:00+08:00'));
+  assert.equal(rep.totals.missing, 0);
+  assert.equal(rep.totals.onLeave, 2);
+
+  // Test 230013 circuit breaker on reminders
+  let sendAttempts = 0;
+  const rem = createReminderService({
+    db,
+    config,
+    now: () => Date.parse('2026-12-10T08:46:00+08:00'),
+    sendCard: async () => {
+      sendAttempts++;
+      const err = new Error('发送失败（错误码 230013）');
+      err.feishuCode = 230013;
+      throw err;
+    },
+  });
+  await rem.run();
+  assert.equal(sendAttempts, 1);
+  assert.equal(db.prepare('SELECT app_reachable FROM users WHERE id = ?').get(u.id).app_reachable, 'out_of_scope');
+  // Second run must NOT retry the out_of_scope user!
+  await rem.run();
+  assert.equal(sendAttempts, 1);
+});

@@ -1,0 +1,407 @@
+import React, { useEffect, useState } from 'react';
+import { Download, ExternalLink, MapPin, Armchair } from 'lucide-react';
+import { api, formatShanghaiTime } from '../api/client';
+import type { AttendanceNode, BootstrapData, LocationItem } from '../types';
+import { StatusTag } from '../components/StatusTag';
+import { Drawer } from '../components/Drawer';
+
+interface Props {
+  boot: BootstrapData;
+  onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
+}
+
+function addDaysIso(iso: string, days: number) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export function ReportsPage({ boot, onToast }: Props) {
+  const isManager = boot.session.role !== 'user';
+  const [subTab, setSubTab] = useState<'anomalies' | 'byLocation' | 'byUser' | 'allNodes'>('anomalies');
+  const [from, setFrom] = useState(`${boot.today.slice(0, 7)}-01`);
+  const [to, setTo] = useState(boot.today);
+  const [groupId, setGroupId] = useState('');
+  const [locationId, setLocationId] = useState('');
+  const [status, setStatus] = useState('');
+
+  const [groups, setGroups] = useState<any[]>([]);
+  const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [report, setReport] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Inline correction appeal drawer from report row
+  const [appealNode, setAppealNode] = useState<AttendanceNode | null>(null);
+  const [reasonType, setReasonType] = useState('gps_drift');
+  const [reasonDetail, setReasonDetail] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    Promise.all([
+      api<{ groups: any[] }>('/api/groups'),
+      api<{ locations: LocationItem[] }>('/api/locations'),
+    ]).then(([g, l]) => {
+      setGroups(g.groups);
+      setLocations(l.locations);
+    }).catch(() => {});
+  }, []);
+
+  const buildQuery = () => {
+    const q = new URLSearchParams({ from, to });
+    if (groupId) q.set('groupId', groupId);
+    if (locationId) q.set('locationId', locationId);
+    if (status) q.set('status', status);
+    return q.toString();
+  };
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await api(`/api/reports?${buildQuery()}`);
+      setReport(res);
+    } catch (e: any) {
+      onToast(e.message || '生成考勤报告失败', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, [from, to, groupId, locationId, status]);
+
+  const setPreset = (kind: 'today' | 'week' | 'month' | '30d') => {
+    const t = boot.today;
+    if (kind === 'today') { setFrom(t); setTo(t); }
+    else if (kind === 'week') {
+      const day = new Date(`${t}T12:00:00Z`).getUTCDay();
+      setFrom(addDaysIso(t, -(day === 0 ? 6 : day - 1)));
+      setTo(t);
+    } else if (kind === 'month') {
+      setFrom(`${t.slice(0, 7)}-01`);
+      setTo(t);
+    } else {
+      setFrom(addDaysIso(t, -29));
+      setTo(t);
+    }
+  };
+
+  const handleSubmitAppeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appealNode) return;
+    setSubmitting(true);
+    try {
+      await api('/api/corrections', {
+        date: appealNode.date,
+        segmentIndex: appealNode.segmentIndex,
+        kind: appealNode.kind,
+        reasonType,
+        reasonDetail,
+        requestedTime: appealNode.scheduledTime,
+      });
+      onToast('补登申诉已提交', 'success');
+      setAppealNode(null);
+      await load();
+    } catch (err: any) {
+      onToast(err.message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div>
+      {/* Filters & Export Bar */}
+      <div className="ud-card" style={{ marginBottom: 14 }}>
+        <div className="ud-toolbar">
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="ud-btn sm" onClick={() => setPreset('today')}>今日</button>
+            <button className="ud-btn sm" onClick={() => setPreset('week')}>本周</button>
+            <button className="ud-btn sm" onClick={() => setPreset('month')}>本月</button>
+            <button className="ud-btn sm" onClick={() => setPreset('30d')}>近30天</button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <input type="date" className="ud-input" style={{ width: 140 }} value={from} onChange={e => setFrom(e.target.value)} />
+            <span style={{ color: 'var(--ink-tertiary)' }}>至</span>
+            <input type="date" className="ud-input" style={{ width: 140 }} value={to} onChange={e => setTo(e.target.value)} />
+          </div>
+
+          {isManager && (
+            <select className="ud-select" style={{ width: 140 }} value={groupId} onChange={e => setGroupId(e.target.value)}>
+              <option value="">全部考勤组</option>
+              {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
+          )}
+          <select className="ud-select" style={{ width: 150 }} value={locationId} onChange={e => setLocationId(e.target.value)}>
+            <option value="">全部基地/地点</option>
+            {locations.map(l => <option key={l.id} value={l.id}>{l.shortName}</option>)}
+          </select>
+          <select className="ud-select" style={{ width: 120 }} value={status} onChange={e => setStatus(e.target.value)}>
+            <option value="">全部状态</option>
+            <option value="missing">未上线</option>
+            <option value="late">晚到</option>
+            <option value="early">提前下线</option>
+            <option value="normal">正常</option>
+            <option value="in_class">上课中</option>
+            <option value="on_leave">已请假</option>
+          </select>
+
+          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
+            {!boot.session.previewing && (
+              <a className="ud-btn sm" href={`/api/reports.csv?${buildQuery()}`} download>
+                <Download size={13} />导出 CSV
+              </a>
+            )}
+            {boot.integration.ledgerUrl && (
+              <a className="ud-btn sm primary" href={boot.integration.ledgerUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLink size={13} />飞书台账
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      {report && (
+        <div className="ud-kpi-grid">
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">综合出勤率</div>
+            <div className="ud-kpi-value blue">{report.totals.attendanceRate !== null ? `${report.totals.attendanceRate}%` : '—'}</div>
+            <div className="ud-kpi-sub">应上线 {report.totals.expected} 次 · 补登 {report.totals.corrected} 次</div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">正常上线 / 下线</div>
+            <div className="ud-kpi-value green">{report.totals.normal}</div>
+            <div className="ud-kpi-sub">室内宽容放行 {report.totals.tolerantPunches} 次</div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">未上线次数</div>
+            <div className={`ud-kpi-value ${report.totals.missing > 0 ? 'red' : ''}`}>{report.totals.missing}</div>
+            <div className="ud-kpi-sub">下方明细标明具体基地与工位</div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">晚到 / 提前下线</div>
+            <div className={`ud-kpi-value ${report.totals.late + report.totals.early > 0 ? 'amber' : ''}`}>
+              {report.totals.late} / {report.totals.early}
+            </div>
+            <div className="ud-kpi-sub">待上线/下线 {report.totals.pending} 次</div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">上课中 / 已请假</div>
+            <div className="ud-kpi-value">{report.totals.inClass} / {report.totals.onLeave}</div>
+            <div className="ud-kpi-sub">已自动免登不计未上线</div>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tabs */}
+      <div className="ud-tabs">
+        <button className={`ud-tab ${subTab === 'anomalies' ? 'active' : ''}`} onClick={() => setSubTab('anomalies')}>
+          未上线与异常明细（{report?.anomalies?.length ?? 0}）
+        </button>
+        <button className={`ud-tab ${subTab === 'byLocation' ? 'active' : ''}`} onClick={() => setSubTab('byLocation')}>
+          按基地分布（{report?.byLocation?.length ?? 0}）
+        </button>
+        <button className={`ud-tab ${subTab === 'byUser' ? 'active' : ''}`} onClick={() => setSubTab('byUser')}>
+          按成员汇总（{report?.byUser?.length ?? 0}）
+        </button>
+        <button className={`ud-tab ${subTab === 'allNodes' ? 'active' : ''}`} onClick={() => setSubTab('allNodes')}>
+          全部上下线流水（{report?.nodes?.length ?? 0}）
+        </button>
+      </div>
+
+      <div className="ud-card">
+        {loading || !report ? (
+          <div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>正在统计报告…</div>
+        ) : (subTab === 'anomalies' || subTab === 'allNodes') ? (
+          <div className="ud-table-wrap">
+            <table className="ud-table">
+              <thead>
+                <tr>
+                  <th>日期 / 时段</th>
+                  <th>成员（工号·身份）</th>
+                  <th>应上线基地与工位</th>
+                  <th>状态</th>
+                  <th>实际时间 / 距离与说明</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(subTab === 'anomalies' ? report.anomalies : report.nodes).length === 0 ? (
+                  <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>当前筛选条件下暂无记录</td></tr>
+                ) : (subTab === 'anomalies' ? report.anomalies : report.nodes).map((n: AttendanceNode) => (
+                  <tr key={n.key}>
+                    <td className="tabular">
+                      <div><strong>{n.date}</strong></div>
+                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        {n.scheduledStart}–{n.scheduledEnd} · {n.kind === 'in' ? '上线' : '下线'}
+                      </div>
+                    </td>
+                    <td>
+                      <div><strong>{n.userName}</strong></div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                        {n.employeeNo || boot.memberTypeLabels[n.memberType]} {n.researchGroup ? `· ${n.researchGroup}` : ''}
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 500, fontSize: 13 }}>
+                        <MapPin size={13} color={n.locationColor} />
+                        {n.locationName}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                        <Armchair size={12} />
+                        {n.workstationLabel || '未指定工位'}
+                      </div>
+                    </td>
+                    <td>
+                      <StatusTag status={n.status} text={n.status === 'pending' ? (n.kind === 'in' ? '待上线' : '待下线') : undefined} />
+                      {n.record?.source === 'manual_correction' && (
+                        <div style={{ marginTop: 3 }}><span className="ud-tag blue">已补登修正</span></div>
+                      )}
+                    </td>
+                    <td style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      {n.record ? (
+                        <>
+                          <div className="tabular" style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>
+                            {formatShanghaiTime(n.record.punchedAt)}
+                            {n.record.distance !== null && ` · 距中心 ${n.record.distance}m (±${n.record.accuracy}m)`}
+                          </div>
+                          {n.record.gpsTolerantUsed && <span className="ud-tag teal" style={{ marginTop: 2 }}>室内宽容</span>}
+                          {n.record.note && <div style={{ marginTop: 2 }}>{n.record.note}</div>}
+                        </>
+                      ) : n.status === 'in_class' ? (
+                        <span>上课中：{n.courses.map(c => `${c.courseName}${c.classroom ? `(${c.classroom})` : ''}`).join('、')}</span>
+                      ) : n.status === 'on_leave' ? (
+                        <span>飞书请假审批通过免登</span>
+                      ) : (
+                        <span>未上线</span>
+                      )}
+                    </td>
+                    <td>
+                      {n.userId === boot.session.userId && ['missing', 'late', 'early'].includes(n.status) && !n.correction ? (
+                        <button
+                          className="ud-btn text sm"
+                          onClick={() => { setAppealNode(n); setReasonType('gps_drift'); setReasonDetail(''); }}
+                        >
+                          申请补登
+                        </button>
+                      ) : n.correction ? (
+                        <span className="ud-tag gray">申诉：{n.correction.status === 'pending' ? '待审' : n.correction.status === 'approved' ? '已过' : '驳回'}</span>
+                      ) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : subTab === 'byLocation' ? (
+          <div className="ud-table-wrap">
+            <table className="ud-table">
+              <thead>
+                <tr>
+                  <th>考勤基地 / 地点</th>
+                  <th>出勤率</th>
+                  <th>应上线</th>
+                  <th>正常</th>
+                  <th>晚到</th>
+                  <th>提前下线</th>
+                  <th>未上线</th>
+                  <th>上课中 / 请假</th>
+                  <th>室内宽容</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.byLocation.map((loc: any) => (
+                  <tr key={loc.locationId || loc.locationName}>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ width: 10, height: 10, borderRadius: 3, background: loc.locationColor }} />
+                        <strong>{loc.locationName}</strong>
+                      </div>
+                    </td>
+                    <td className="tabular"><strong>{loc.attendanceRate !== null ? `${loc.attendanceRate}%` : '—'}</strong></td>
+                    <td className="tabular">{loc.expected}</td>
+                    <td className="tabular" style={{ color: 'var(--green-ink)' }}>{loc.normal}</td>
+                    <td className="tabular" style={{ color: loc.late ? 'var(--amber-ink)' : undefined }}>{loc.late}</td>
+                    <td className="tabular" style={{ color: loc.early ? 'var(--amber-ink)' : undefined }}>{loc.early}</td>
+                    <td className="tabular" style={{ color: loc.missing ? 'var(--red-ink)' : undefined, fontWeight: loc.missing ? 600 : 400 }}>{loc.missing}</td>
+                    <td className="tabular">{loc.inClass} / {loc.onLeave}</td>
+                    <td className="tabular">{loc.tolerantPunches}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="ud-table-wrap">
+            <table className="ud-table">
+              <thead>
+                <tr>
+                  <th>成员 / 身份</th>
+                  <th>主基地与工位</th>
+                  <th>导师 / 课题组</th>
+                  <th>出勤率</th>
+                  <th>正常 / 晚到 / 提前下线 / 未上线</th>
+                  <th>上课中 / 请假 / 补登</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.byUser.map((u: any) => (
+                  <tr key={u.userId}>
+                    <td>
+                      <strong>{u.name}</strong> {u.exemptAttendance && <span className="ud-tag purple">免登</span>}
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                        {u.employeeNo || '—'} · {boot.memberTypeLabels[u.memberType] || u.memberType}
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ fontSize: 12, fontWeight: 500 }}>{u.primaryLocationName || '未绑定'}</div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.primaryWorkstationLabel || ''}</div>
+                    </td>
+                    <td style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      <div>{u.advisorName || '—'}</div>
+                      <div>{u.researchGroup || ''}</div>
+                    </td>
+                    <td className="tabular"><strong>{u.attendanceRate !== null ? `${u.attendanceRate}%` : '—'}</strong></td>
+                    <td className="tabular">
+                      <span style={{ color: 'var(--green-ink)' }}>{u.normal}</span> /{' '}
+                      <span style={{ color: u.late ? 'var(--amber-ink)' : undefined }}>{u.late}</span> /{' '}
+                      <span style={{ color: u.early ? 'var(--amber-ink)' : undefined }}>{u.early}</span> /{' '}
+                      <span style={{ color: u.missing ? 'var(--red-ink)' : undefined, fontWeight: u.missing ? 600 : 400 }}>{u.missing}</span>
+                    </td>
+                    <td className="tabular">{u.inClass} / {u.onLeave} / {u.corrected}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Inline Appeal Drawer */}
+      <Drawer
+        open={Boolean(appealNode)}
+        title="发起补登 / 异常申诉"
+        subtitle={appealNode ? `${appealNode.date} · ${appealNode.locationName}（${appealNode.workstationLabel || '未指定工位'}）` : ''}
+        onClose={() => setAppealNode(null)}
+        footer={
+          <>
+            <button type="button" className="ud-btn" onClick={() => setAppealNode(null)}>取消</button>
+            <button type="submit" form="report-appeal-form" className="ud-btn primary" disabled={submitting}>提交审核</button>
+          </>
+        }
+      >
+        <form id="report-appeal-form" onSubmit={handleSubmitAppeal}>
+          <div className="ud-field">
+            <label className="ud-field-label">申诉原因</label>
+            <select className="ud-select" value={reasonType} onChange={e => setReasonType(e.target.value)}>
+              {Object.entries(boot.correctionReasons).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </div>
+          <div className="ud-field">
+            <label className="ud-field-label">详细说明 *</label>
+            <textarea className="ud-textarea" value={reasonDetail} onChange={e => setReasonDetail(e.target.value)} required placeholder="请说明具体情况，组长或管理员审核通过后考勤自动转为正常" />
+          </div>
+        </form>
+      </Drawer>
+    </div>
+  );
+}

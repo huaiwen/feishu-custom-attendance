@@ -1,15 +1,17 @@
 {
   "name": "custom-attendance",
-  "version": "0.7.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "灵活考勤：按人、日期、时段和地点排班",
+  "description": "灵活考勤 v2.0：飞书多基地工位精细化排班、室内GPS宽容打卡、审批免打与可视化考勤报告",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
     "dev": "node --env-file-if-exists=.env --watch server.mjs",
+    "build": "npm --prefix frontend run build",
+    "dev:web": "npm --prefix frontend run dev",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {

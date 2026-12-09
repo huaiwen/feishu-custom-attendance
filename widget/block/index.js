@@ -33,13 +33,13 @@ function loadAttendance() {
                 leadGroup: day.leadership?.groupName || '',
                 leadRole: day.leadership?.groupCount > 1 ? '考勤组长 · 共 ' + day.leadership.groupCount + ' 组' : '考勤组长',
                 punches: (day.punches || day.remaining).slice(0, 2).map(p => ({
-                  label: p.time + ' ' + (p.kind === 'in' ? '上班' : '下班') + ' · ' + p.locationName,
-                  status: p.done ? '已打卡' : p.expired ? '未完成' : '待打卡'
+                  label: p.time + ' ' + (p.kind === 'in' ? '上线' : '下线') + ' · ' + p.locationName,
+                  status: p.done ? '已完成' : p.expired ? '未上线' : '待上线'
                 })),
                 canPunch: Boolean(next),
-                next: next ? next.time + ' ' + (next.kind === 'in' ? '上班' : '下班') + ' · ' + next.locationName
-                  : day.remaining.length ? '有未完成打卡，请查看记录' : day.total ? '今天的打卡都已完成' : '今天暂无排班',
-                places: sites.length ? '待打地点：' + sites.join('、') : day.total ? '辛苦了，今日打卡已全部记录' : '安排好班次后会在这里显示' });
+                next: next ? next.time + ' ' + (next.kind === 'in' ? '上线' : '下线') + ' · ' + next.locationName
+                  : day.remaining.length ? '有未上线节点，请查看记录' : day.total ? '今日上下线已全部完成' : '今日暂无排班',
+                places: sites.length ? '待处理基地：' + sites.join('、') : day.total ? '辛苦了，今日上下线已全部记录' : '安排好班次后会在这里显示' });
             },
             fail: (error = {}) => {
               // Never display request URLs or credentials in SDK diagnostics.

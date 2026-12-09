@@ -1,0 +1,425 @@
+import { randomUUID } from 'node:crypto';
+import { IMU_CLASS_SLOTS, formatPrefixedSeatCode } from '../db/index.mjs';
+import { assert, assertObject, cleanText, cleanBoolean } from './errors.mjs';
+import { validDate, timeToMinutes, isoWeekday, enumerateDates, shanghaiTimestampMs } from './geo.mjs';
+import { courseAppliesOnDate } from './workstations.mjs';
+
+export function validateSegments(rawSegments, db, { allowPrimaryMode = true } = {}) {
+  assert(Array.isArray(rawSegments) && rawSegments.length >= 1 && rawSegments.length <= 8, '每天应设置 1 至 8 个排班时段');
+  const activeLocs = new Set(db.prepare('SELECT id FROM locations WHERE archived = 0').all().map(r => r.id));
+
+  const segments = rawSegments.map(seg => {
+    assertObject(seg, '时段配置必须是对象');
+    const startMin = timeToMinutes(seg.start);
+    const endMin = timeToMinutes(seg.end);
+    assert(startMin < endMin, '时段结束时间必须晚于开始时间（不支持跨天班次）');
+    const locationMode = seg.locationMode === 'primary_workstation' ? 'primary_workstation' : 'fixed';
+    if (locationMode === 'primary_workstation') {
+      assert(allowPrimaryMode, '当前排班需要指定具体考勤地点');
+      return { start: seg.start, end: seg.end, locationMode: 'primary_workstation', locationId: null };
+    }
+    assert(typeof seg.locationId === 'string' && activeLocs.has(seg.locationId), '请选择有效的考勤地点');
+    return { start: seg.start, end: seg.end, locationMode: 'fixed', locationId: seg.locationId };
+  }).sort((a, b) => a.start.localeCompare(b.start));
+
+  for (let i = 1; i < segments.length; i++) {
+    assert(segments[i - 1].end <= segments[i].start, '同一天的排班时段不能重叠');
+  }
+  return segments;
+}
+
+export function validateRuleInput(input, db) {
+  assertObject(input);
+  const scopeType = input.scopeType;
+  assert(scopeType === 'group' || scopeType === 'user', '排班规则范围须为考勤组或成员');
+  const scopeId = cleanText(input.scopeId, '规则对象', 100, true);
+  if (scopeType === 'group') {
+    assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(scopeId)), '所选考勤组不存在');
+  } else {
+    assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(scopeId)), '所选成员不存在或已移除');
+  }
+  const name = cleanText(input.name, '规则名称', 80, true);
+  assert(Array.isArray(input.weekdays) && input.weekdays.length >= 1 && input.weekdays.length <= 7, '请至少选择一个星期');
+  const weekdays = [...new Set(input.weekdays.map(Number))].sort((a, b) => a - b);
+  assert(weekdays.every(d => Number.isInteger(d) && d >= 1 && d <= 7), '星期值必须为 1 至 7（周一至周日）');
+
+  const segments = validateSegments(input.segments, db, { allowPrimaryMode: true });
+  const effectiveFrom = input.effectiveFrom ? cleanText(input.effectiveFrom, '生效开始日期', 20) : '';
+  const effectiveTo = input.effectiveTo ? cleanText(input.effectiveTo, '生效结束日期', 20) : '';
+  if (effectiveFrom) assert(validDate(effectiveFrom), '生效开始日期格式不正确');
+  if (effectiveTo) assert(validDate(effectiveTo), '生效结束日期格式不正确');
+  if (effectiveFrom && effectiveTo) assert(effectiveFrom <= effectiveTo, '生效结束日期不能早于开始日期');
+  const active = cleanBoolean(input.active, '启用状态', true);
+
+  return { scopeType, scopeId, name, weekdays, segments, effectiveFrom, effectiveTo, active };
+}
+
+export function validateOverrideInput(input, db) {
+  assertObject(input);
+  const userIds = Array.isArray(input.userIds) ? input.userIds : input.userId ? [input.userId] : [];
+  assert(userIds.length >= 1 && userIds.length <= 200, '请选择 1 至 200 位成员');
+  const uniqueUsers = [...new Set(userIds)];
+  for (const uid of uniqueUsers) {
+    assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(uid)), '包含不存在或已移除的成员');
+  }
+  const dates = Array.isArray(input.dates) ? input.dates : input.date ? [input.date] : [];
+  assert(dates.length >= 1 && dates.length <= 366, '请选择 1 至 366 个日期');
+  const uniqueDates = [...new Set(dates)].sort();
+  assert(uniqueDates.every(validDate), '日期格式须为 YYYY-MM-DD');
+
+  const isRestDay = cleanBoolean(input.isRestDay, '休息日标记', false);
+  const segments = isRestDay ? [] : validateSegments(input.segments, db, { allowPrimaryMode: true });
+  const note = cleanText(input.note, '调班备注', 300);
+  return { userIds: uniqueUsers, dates: uniqueDates, isRestDay, segments, note };
+}
+
+export function loadScheduleContext(db, userIds, from, to) {
+  const locationsById = new Map(
+    db.prepare('SELECT * FROM locations').all().map(l => [l.id, l]),
+  );
+
+  const groupsById = new Map(
+    db.prepare('SELECT * FROM attendance_groups').all().map(g => [g.id, g]),
+  );
+
+  const workstationsByUser = new Map();
+  const bookingsByUserDate = new Map();
+  const coursesByUser = new Map();
+  const overridesByKey = new Map();
+  const leavesByUser = new Map();
+
+  if (userIds.length > 0) {
+    const placeholders = userIds.map(() => '?').join(',');
+
+    const wsRows = db.prepare(`
+      SELECT a.user_id, a.is_primary, w.id AS workstation_id, w.location_id, w.building_room, w.code, w.seat_type, w.zone
+      FROM workstation_assignments a
+      JOIN workstations w ON w.id = a.workstation_id AND w.active = 1
+      WHERE a.user_id IN (${placeholders})
+      ORDER BY a.is_primary DESC, a.created_at ASC
+    `).all(...userIds);
+    for (const row of wsRows) {
+      if (!workstationsByUser.has(row.user_id)) workstationsByUser.set(row.user_id, []);
+      workstationsByUser.get(row.user_id).push(row);
+    }
+
+    const bookingRows = db.prepare(`
+      SELECT b.user_id, b.date, b.period, w.id AS workstation_id, w.location_id, w.building_room, w.code, w.seat_type
+      FROM workstation_bookings b
+      JOIN workstations w ON w.id = b.workstation_id AND w.active = 1
+      WHERE b.user_id IN (${placeholders}) AND b.date >= ? AND b.date <= ?
+    `).all(...userIds, from, to);
+    for (const row of bookingRows) {
+      const key = `${row.user_id}:${row.date}`;
+      if (!bookingsByUserDate.has(key)) bookingsByUserDate.set(key, []);
+      bookingsByUserDate.get(key).push(row);
+    }
+
+    const courseRows = db.prepare(`
+      SELECT * FROM user_courses WHERE user_id IN (${placeholders}) ORDER BY weekday ASC, slot_index ASC
+    `).all(...userIds);
+    for (const row of courseRows) {
+      if (!coursesByUser.has(row.user_id)) coursesByUser.set(row.user_id, []);
+      coursesByUser.get(row.user_id).push(row);
+    }
+
+    const overrideRows = db.prepare(`
+      SELECT * FROM schedule_overrides
+      WHERE user_id IN (${placeholders}) AND date >= ? AND date <= ?
+    `).all(...userIds, from, to);
+    for (const row of overrideRows) {
+      overridesByKey.set(`${row.user_id}:${row.date}`, {
+        ...row,
+        segments: JSON.parse(row.segments_json),
+      });
+    }
+
+    const leaveRows = db.prepare(`
+      SELECT id, user_id, ranges_json FROM approval_requests
+      WHERE user_id IN (${placeholders}) AND kind = 'leave' AND status = 'APPROVED' AND parse_error = ''
+    `).all(...userIds);
+    for (const row of leaveRows) {
+      let ranges = [];
+      try { ranges = JSON.parse(row.ranges_json); } catch { ranges = []; }
+      const parsed = ranges.map(r => ({
+        approvalId: row.id,
+        startMs: Date.parse(r.start),
+        endMs: Date.parse(r.end),
+      })).filter(r => Number.isFinite(r.startMs) && Number.isFinite(r.endMs));
+      if (!leavesByUser.has(row.user_id)) leavesByUser.set(row.user_id, []);
+      leavesByUser.get(row.user_id).push(...parsed);
+    }
+  }
+
+  const holidaysByDate = new Map(
+    db.prepare('SELECT * FROM holidays WHERE date >= ? AND date <= ?').all(from, to).map(h => [h.date, h]),
+  );
+
+  const rules = db.prepare('SELECT * FROM schedule_rules WHERE active = 1 ORDER BY created_at DESC').all().map(r => ({
+    ...r,
+    weekdays: JSON.parse(r.weekdays_json),
+    segments: JSON.parse(r.segments_json),
+  }));
+
+  return {
+    locationsById,
+    groupsById,
+    workstationsByUser,
+    bookingsByUserDate,
+    coursesByUser,
+    holidaysByDate,
+    rules,
+    overridesByKey,
+    leavesByUser,
+  };
+}
+
+function formatDeskLabel(ws, location, isBooked = false) {
+  if (!ws) return '';
+  const code = formatPrefixedSeatCode(location?.seat_prefix, ws.code);
+  const base = [code, ws.building_room].filter(Boolean).join(' · ');
+  return isBooked ? `${base}（临时）` : base;
+}
+
+function resolveSegmentLocation(seg, userWorkstations, dayBookings, locationsById) {
+  const period = seg.start < '13:00' ? 'am' : 'pm';
+  const matchingBooking = (dayBookings || []).find(b => b.period === period || b.period === 'full') || null;
+
+  let locationId = seg.locationId || null;
+  let workstation = null;
+  let usedBooking = false;
+
+  if (seg.locationMode === 'primary_workstation' || !locationId) {
+    if (matchingBooking && locationsById.has(matchingBooking.location_id) && !locationsById.get(matchingBooking.location_id).archived) {
+      workstation = matchingBooking;
+      locationId = matchingBooking.location_id;
+      usedBooking = true;
+    } else {
+      workstation = userWorkstations.find(w => w.is_primary && locationsById.has(w.location_id) && !locationsById.get(w.location_id).archived)
+        || userWorkstations.find(w => locationsById.has(w.location_id) && !locationsById.get(w.location_id).archived)
+        || null;
+      locationId = workstation?.location_id || null;
+    }
+  } else {
+    if (matchingBooking && matchingBooking.location_id === locationId) {
+      workstation = matchingBooking;
+      usedBooking = true;
+    } else {
+      workstation = userWorkstations.find(w => w.location_id === locationId) || null;
+    }
+  }
+
+  const location = locationId ? locationsById.get(locationId) || null : null;
+  return {
+    start: seg.start,
+    end: seg.end,
+    locationMode: seg.locationMode || 'fixed',
+    locationId: location?.id || null,
+    locationName: location?.name || '未绑定主工位',
+    locationShortName: location?.short_name || location?.name || '未绑工位',
+    locationColor: location?.color || '#646a73',
+    locationRadius: location?.radius || 0,
+    locationAddress: location?.address || '',
+    indoorTolerant: Boolean(location?.indoor_tolerant),
+    workstationId: workstation?.workstation_id || null,
+    workstationLabel: formatDeskLabel(workstation, location, usedBooking),
+    missingLocation: !location,
+  };
+}
+
+function findLeaveForNode(leaves, date, hhmm) {
+  if (!leaves || leaves.length === 0) return null;
+  const ts = shanghaiTimestampMs(date, hhmm);
+  return leaves.find(l => l.startMs <= ts && ts <= l.endMs) || null;
+}
+
+function findOverlappingCourses(courses, date, segStart, segEnd) {
+  if (!courses || courses.length === 0) return [];
+  const segStartMin = timeToMinutes(segStart);
+  const segEndMin = timeToMinutes(segEnd);
+  const matches = [];
+  for (const c of courses) {
+    if (!courseAppliesOnDate(c, date)) continue;
+    const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
+    if (!slot) continue;
+    const cStart = timeToMinutes(slot.start);
+    const cEnd = timeToMinutes(slot.end);
+    // Overlap check (also consider AM/PM slot alignment: e.g. 08:00-09:40 overlaps 09:00-12:00)
+    if (cStart < segEndMin && cEnd > segStartMin) {
+      matches.push({
+        slotIndex: c.slot_index,
+        slotLabel: slot.label,
+        start: slot.start,
+        end: slot.end,
+        courseName: c.course_name,
+        classroom: c.classroom || '',
+      });
+    }
+  }
+  return matches;
+}
+
+export function resolveUserDaySchedule(user, date, ctx) {
+  if (user.exempt_attendance) {
+    return {
+      userId: user.id,
+      date,
+      source: 'exempt',
+      sourceLabel: user.exempt_reason || '免登',
+      ruleId: null,
+      overrideId: null,
+      isRestDay: false,
+      exempt: true,
+      note: user.exempt_reason || '',
+      segments: [],
+    };
+  }
+
+  const userWs = ctx.workstationsByUser.get(user.id) || [];
+  const dayBookings = ctx.bookingsByUserDate.get(`${user.id}:${date}`) || [];
+  const leaves = ctx.leavesByUser.get(user.id) || [];
+  const courses = ctx.coursesByUser.get(user.id) || [];
+  const group = user.group_id ? ctx.groupsById.get(user.group_id) : null;
+  const classExemptMode = group?.class_exempt_mode || 'any_overlap';
+
+  const enrichSegments = rawSegs => rawSegs.map((seg, index) => {
+    const resolved = resolveSegmentLocation(seg, userWs, dayBookings, ctx.locationsById);
+    const inLeave = findLeaveForNode(leaves, date, resolved.start);
+    const outLeave = findLeaveForNode(leaves, date, resolved.end);
+    const overlappingCourses = findOverlappingCourses(courses, date, resolved.start, resolved.end);
+
+    const exemptByClass = classExemptMode === 'any_overlap'
+      ? overlappingCourses.length > 0
+      : classExemptMode === 'full_overlap'
+        ? overlappingCourses.length >= 2
+        : false;
+
+    return {
+      ...resolved,
+      segmentIndex: index,
+      inOnLeave: Boolean(inLeave),
+      inLeaveId: inLeave?.approvalId || null,
+      outOnLeave: Boolean(outLeave),
+      outLeaveId: outLeave?.approvalId || null,
+      courses: overlappingCourses,
+      inClassExempt: exemptByClass,
+    };
+  });
+
+  const override = ctx.overridesByKey.get(`${user.id}:${date}`);
+  if (override) {
+    if (override.is_rest_day) {
+      return {
+        userId: user.id,
+        date,
+        source: 'override_rest',
+        sourceLabel: override.note || '单日休假/不排班',
+        ruleId: null,
+        overrideId: override.id,
+        isRestDay: true,
+        exempt: false,
+        note: override.note || '',
+        segments: [],
+      };
+    }
+    return {
+      userId: user.id,
+      date,
+      source: 'override',
+      sourceLabel: override.note || '单日调班',
+      ruleId: null,
+      overrideId: override.id,
+      isRestDay: false,
+      exempt: false,
+      note: override.note || '',
+      segments: enrichSegments(override.segments),
+    };
+  }
+
+  const holiday = ctx.holidaysByDate.get(date);
+  if (holiday?.kind === 'holiday') {
+    return {
+      userId: user.id,
+      date,
+      source: 'holiday',
+      sourceLabel: holiday.name || '节假日',
+      ruleId: null,
+      overrideId: null,
+      isRestDay: true,
+      exempt: false,
+      note: holiday.name || '',
+      segments: [],
+    };
+  }
+
+  const weekday = holiday?.kind === 'workday' ? 1 : isoWeekday(date);
+  const matchesRule = r => {
+    if (!r.weekdays.includes(weekday)) return false;
+    if (r.effective_from && date < r.effective_from) return false;
+    if (r.effective_to && date > r.effective_to) return false;
+    return true;
+  };
+
+  const rule = ctx.rules.find(r => r.scope_type === 'user' && r.scope_id === user.id && matchesRule(r))
+    || (user.group_id ? ctx.rules.find(r => r.scope_type === 'group' && r.scope_id === user.group_id && matchesRule(r)) : null);
+
+  if (!rule) {
+    return {
+      userId: user.id,
+      date,
+      source: 'none',
+      sourceLabel: '未排班',
+      ruleId: null,
+      overrideId: null,
+      isRestDay: true,
+      exempt: false,
+      note: '',
+      segments: [],
+    };
+  }
+
+  return {
+    userId: user.id,
+    date,
+    source: rule.scope_type === 'user' ? 'user_rule' : 'group_rule',
+    sourceLabel: rule.name,
+    ruleId: rule.id,
+    overrideId: null,
+    isRestDay: false,
+    exempt: false,
+    note: '',
+    segments: enrichSegments(rule.segments),
+  };
+}
+
+export function resolveScheduleMatrix(db, users, from, to) {
+  const dates = enumerateDates(from, to);
+  const ctx = loadScheduleContext(db, users.map(u => u.id), from, to);
+  const rows = users.map(user => ({
+    userId: user.id,
+    days: dates.map(date => resolveUserDaySchedule(user, date, ctx)),
+  }));
+  return { from, to, dates, rows };
+}
+
+export function upsertScheduleOverrides(db, input) {
+  const validated = validateOverrideInput(input, db);
+  const now = new Date().toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO schedule_overrides(id, user_id, date, is_rest_day, segments_json, note, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, date) DO UPDATE SET
+      is_rest_day = excluded.is_rest_day,
+      segments_json = excluded.segments_json,
+      note = excluded.note,
+      updated_at = excluded.updated_at
+  `);
+  let count = 0;
+  for (const userId of validated.userIds) {
+    for (const date of validated.dates) {
+      stmt.run(randomUUID(), userId, date, validated.isRestDay ? 1 : 0, JSON.stringify(validated.segments), validated.note, now, now);
+      count++;
+    }
+  }
+  return { count, dates: validated.dates };
+}

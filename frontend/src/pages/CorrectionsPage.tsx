@@ -1,0 +1,263 @@
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, XCircle, Wrench } from 'lucide-react';
+import { api, formatShanghaiDateTime } from '../api/client';
+import type { BootstrapData, UserProfile } from '../types';
+import { StatusTag } from '../components/StatusTag';
+import { Drawer } from '../components/Drawer';
+
+interface Props {
+  boot: BootstrapData;
+  onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
+}
+
+export function CorrectionsPage({ boot, onToast }: Props) {
+  const isManager = boot.session.role !== 'user';
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending'>('all');
+  const [items, setItems] = useState<any[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Review drawer
+  const [reviewing, setReviewing] = useState<any>(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // Admin direct manual fix drawer
+  const [manualOpen, setManualOpen] = useState(false);
+  const [mUserId, setMUserId] = useState('');
+  const [mDate, setMDate] = useState(boot.today);
+  const [mSeg, setMSeg] = useState(0);
+  const [mKind, setMKind] = useState<'in' | 'out'>('in');
+  const [mStatus, setMStatus] = useState<'normal' | 'late' | 'early'>('normal');
+  const [mNote, setMNote] = useState('');
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const q = statusFilter === 'pending' ? '?status=pending' : '';
+      const [cRes, uRes] = await Promise.all([
+        api<{ corrections: any[] }>(`/api/corrections${q}`),
+        isManager ? api<{ users: UserProfile[] }>('/api/users') : Promise.resolve({ users: [] }),
+      ]);
+      setItems(cRes.corrections);
+      setUsers(uRes.users);
+      if (!mUserId && uRes.users.length > 0) setMUserId(uRes.users[0].id);
+    } catch (e: any) {
+      onToast(e.message || '加载补登记录失败', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, [statusFilter]);
+
+  const handleReview = async (decision: 'approved' | 'rejected') => {
+    if (!reviewing) return;
+    setSubmitting(true);
+    try {
+      await api(`/api/corrections/${encodeURIComponent(reviewing.id)}/review`, { decision, reviewNote });
+      onToast(decision === 'approved' ? '已通过补登申诉，记录已更新为正常' : '已驳回该补登申诉', 'success');
+      setReviewing(null);
+      setReviewNote('');
+      await load();
+    } catch (e: any) {
+      onToast(e.message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleManualFix = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await api('/api/attendance/manual-correct', {
+        userId: mUserId, date: mDate, segmentIndex: Number(mSeg), kind: mKind, status: mStatus, note: mNote,
+      });
+      onToast('已人工修正该考勤节点并记录审计日志', 'success');
+      setManualOpen(false);
+      setMNote('');
+    } catch (e: any) {
+      onToast(e.message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="ud-card">
+        <div className="ud-toolbar">
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className={`ud-btn sm ${statusFilter === 'all' ? 'primary' : ''}`} onClick={() => setStatusFilter('all')}>
+              全部申诉（{items.length}）
+            </button>
+            <button className={`ud-btn sm ${statusFilter === 'pending' ? 'primary' : ''}`} onClick={() => setStatusFilter('pending')}>
+              仅看待审核
+            </button>
+          </div>
+          {isManager && (
+            <button className="ud-btn sm" style={{ marginLeft: 'auto' }} onClick={() => setManualOpen(true)}>
+              <Wrench size={13} />管理员人工补登 / 修正
+            </button>
+          )}
+        </div>
+
+        <div className="ud-table-wrap">
+          <table className="ud-table">
+            <thead>
+              <tr>
+                <th>成员</th>
+                <th>日期 / 考勤节点</th>
+                <th>应上线基地与工位</th>
+                <th>原状态 / 申诉原因</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
+              ) : items.length === 0 ? (
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补登或异常申诉记录。成员可在「今日上线」或「考勤报告」中针对未上线/晚到节点直接发起。</td></tr>
+              ) : items.map(item => (
+                <tr key={item.id}>
+                  <td>
+                    <strong>{item.userName}</strong>
+                    {item.employeeNo && <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.employeeNo}</div>}
+                  </td>
+                  <td className="tabular">
+                    <div><strong>{item.date}</strong></div>
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      第 {item.segmentIndex + 1} 段 · {item.kind === 'in' ? '上线' : '下线'}（{item.requestedTime}）
+                    </div>
+                  </td>
+                  <td>
+                    <div style={{ fontSize: 12, fontWeight: 500 }}>{item.locationName || '—'}</div>
+                    {item.workstationLabel && <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.workstationLabel}</div>}
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                      <StatusTag status={item.originalStatus} />
+                      <span className="ud-tag gray">{item.reasonLabel}</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)', maxWidth: 260 }}>{item.reasonDetail}</div>
+                  </td>
+                  <td>
+                    <StatusTag status={item.status} />
+                    {item.reviewerName && (
+                      <div style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 3 }}>
+                        {item.reviewerName} · {formatShanghaiDateTime(item.reviewedAt)}
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    {item.status === 'pending' && item.canReview ? (
+                      <button className="ud-btn sm primary" onClick={() => { setReviewing(item); setReviewNote(''); }}>
+                        审核
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: 12, color: 'var(--ink-tertiary)' }}>{item.reviewNote || '—'}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Review Drawer */}
+      <Drawer
+        open={Boolean(reviewing)}
+        title="审核补登 / 异常申诉"
+        subtitle={reviewing ? `${reviewing.userName} · ${reviewing.date} ${reviewing.kind === 'in' ? '上线' : '下线'}` : ''}
+        onClose={() => setReviewing(null)}
+        footer={
+          <>
+            <button type="button" className="ud-btn danger" disabled={submitting} onClick={() => handleReview('rejected')}>
+              <XCircle size={14} />驳回
+            </button>
+            <button type="button" className="ud-btn primary" disabled={submitting} onClick={() => handleReview('approved')}>
+              <CheckCircle2 size={14} />通过并修正为正常
+            </button>
+          </>
+        }
+      >
+        {reviewing && (
+          <div style={{ display: 'grid', gap: 12 }}>
+            <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', fontSize: 13, lineHeight: 1.8 }}>
+              <div><strong>地点与工位：</strong>{reviewing.locationName}{reviewing.workstationLabel ? `（${reviewing.workstationLabel}）` : ''}</div>
+              <div><strong>原考勤状态：</strong><StatusTag status={reviewing.originalStatus} /></div>
+              <div><strong>申诉原因：</strong>{reviewing.reasonLabel}</div>
+              <div><strong>详细说明：</strong>{reviewing.reasonDetail}</div>
+              <div><strong>申请补登时间：</strong>{reviewing.requestedTime}</div>
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">审核备注（选填）</label>
+              <textarea className="ud-textarea" value={reviewNote} onChange={e => setReviewNote(e.target.value)} placeholder="例如：已核实在场，同意补登" />
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      {/* Admin Direct Manual Fix Drawer */}
+      <Drawer
+        open={manualOpen}
+        title="管理员直接补登 / 修正"
+        subtitle="无需等待成员申诉，直接修正任意排班节点的上下线状态并留痕审计"
+        onClose={() => setManualOpen(false)}
+        footer={
+          <>
+            <button type="button" className="ud-btn" onClick={() => setManualOpen(false)}>取消</button>
+            <button type="submit" form="manual-fix-form" className="ud-btn primary" disabled={submitting}>确认修正</button>
+          </>
+        }
+      >
+        <form id="manual-fix-form" onSubmit={handleManualFix}>
+          <div className="ud-field">
+            <label className="ud-field-label">成员 *</label>
+            <select className="ud-select" value={mUserId} onChange={e => setMUserId(e.target.value)} required>
+              {users.map(u => <option key={u.id} value={u.id}>{u.name} {u.employeeNo ? `(${u.employeeNo})` : ''}</option>)}
+            </select>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="ud-field">
+              <label className="ud-field-label">日期 *</label>
+              <input type="date" className="ud-input" value={mDate} onChange={e => setMDate(e.target.value)} required />
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">时段序号</label>
+              <select className="ud-select" value={mSeg} onChange={e => setMSeg(Number(e.target.value))}>
+                <option value={0}>第 1 时段（上午）</option>
+                <option value={1}>第 2 时段（下午）</option>
+                <option value={2}>第 3 时段</option>
+              </select>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="ud-field">
+              <label className="ud-field-label">节点类型</label>
+              <select className="ud-select" value={mKind} onChange={e => setMKind(e.target.value as any)}>
+                <option value="in">上线</option>
+                <option value="out">下线</option>
+              </select>
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">修正为状态</label>
+              <select className="ud-select" value={mStatus} onChange={e => setMStatus(e.target.value as any)}>
+                <option value="normal">正常</option>
+                <option value="late">晚到</option>
+                <option value="early">提前下线</option>
+              </select>
+            </div>
+          </div>
+          <div className="ud-field">
+            <label className="ud-field-label">修正原因说明 *</label>
+            <textarea className="ud-textarea" value={mNote} onChange={e => setMNote(e.target.value)} required placeholder="例如：现场开会确认在岗，人工补录正常" />
+          </div>
+        </form>
+      </Drawer>
+    </div>
+  );
+}

@@ -7,6 +7,9 @@ data/*
 .DS_Store
 ops/
 node_modules/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
 test-results/
 *.log
 .impeccable/

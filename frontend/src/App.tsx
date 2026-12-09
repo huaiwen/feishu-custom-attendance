@@ -1,0 +1,413 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  LayoutDashboard, MapPin, Armchair, BookOpen, CalendarDays, Users,
+  ClipboardCheck, BarChart3, CalendarPlus, Settings, MoreHorizontal, LogOut, CheckCircle2,
+} from 'lucide-react';
+import {
+  api, ApiError, acquirePosition, closeFeishuWindow, isFeishuClient,
+  nativeFeishuLogin, setDemoUserHeader, setPreviewRoleHeader, formatShanghaiTime,
+} from './api/client';
+import type { BootstrapData } from './types';
+import { CheckinPage } from './pages/CheckinPage';
+import { WorkstationsPage } from './pages/WorkstationsPage';
+import { CoursesPage } from './pages/CoursesPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { UsersPage } from './pages/UsersPage';
+import { SchedulesPage } from './pages/SchedulesPage';
+import { LocationsPage } from './pages/LocationsPage';
+import { CorrectionsPage } from './pages/CorrectionsPage';
+import { ReportsPage } from './pages/ReportsPage';
+import { WorkflowsPage } from './pages/WorkflowsPage';
+import { IntegrationPage } from './pages/IntegrationPage';
+
+type ViewKey =
+  | 'dashboard' | 'checkin' | 'workstations' | 'courses'
+  | 'schedules' | 'users' | 'locations' | 'corrections'
+  | 'reports' | 'requests' | 'integration';
+
+interface NavMeta {
+  key: ViewKey;
+  label: string;
+  mobileLabel: string;
+  icon: React.ComponentType<{ size?: number }>;
+  group: 'personal' | 'manage' | 'system';
+  roles: Array<'user' | 'group_admin' | 'org_admin'>;
+}
+
+const NAV_ITEMS: NavMeta[] = [
+  { key: 'checkin', label: '今日上线', mobileLabel: '上线', icon: CheckCircle2, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'workstations', label: '工位看板', mobileLabel: '工位', icon: Armchair, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'courses', label: '我的课表', mobileLabel: '课表', icon: BookOpen, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'requests', label: '请假与加班', mobileLabel: '申请', icon: CalendarPlus, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'dashboard', label: '实时看板', mobileLabel: '看板', icon: LayoutDashboard, group: 'manage', roles: ['group_admin', 'org_admin'] },
+  { key: 'reports', label: '考勤报告', mobileLabel: '报告', icon: BarChart3, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'corrections', label: '补登与申诉', mobileLabel: '补登', icon: ClipboardCheck, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'schedules', label: '排班管理', mobileLabel: '排班', icon: CalendarDays, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'users', label: '成员与工位', mobileLabel: '成员', icon: Users, group: 'manage', roles: ['group_admin', 'org_admin'] },
+  { key: 'locations', label: '基地与前缀', mobileLabel: '基地', icon: MapPin, group: 'system', roles: ['org_admin'] },
+  { key: 'integration', label: '飞书与提醒', mobileLabel: '设置', icon: Settings, group: 'system', roles: ['user', 'group_admin', 'org_admin'] },
+];
+
+export function App() {
+  const [boot, setBoot] = useState<BootstrapData | null>(null);
+  const [authError, setAuthError] = useState<{ status: number; message: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState<ViewKey>('checkin');
+  const [previewRole, setPreviewRole] = useState('');
+  const [demoOpenId, setDemoOpenId] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [toastState, setToastState] = useState<{ msg: string; type: 'info' | 'success' | 'error' } | null>(null);
+  const [quickPunchState, setQuickPunchState] = useState<{ title: string; detail: string; loading: boolean; error?: boolean } | null>(null);
+
+  const showToast = useCallback((msg: string, type: 'info' | 'success' | 'error' = 'info') => {
+    setToastState({ msg, type });
+  }, []);
+
+  useEffect(() => {
+    if (!toastState) return;
+    const t = setTimeout(() => setToastState(null), toastState.type === 'error' ? 5000 : 3000);
+    return () => clearTimeout(t);
+  }, [toastState]);
+
+  const loadBootstrap = useCallback(async (allowAutoSso = true) => {
+    setLoading(true);
+    setAuthError(null);
+    try {
+      const data = await api<BootstrapData>('/api/me');
+      setBoot(data);
+      const hash = location.hash.slice(1);
+      if (hash.startsWith('punch=')) {
+        runQuickPunch(hash.slice(6), data);
+        return;
+      }
+      const allowed = NAV_ITEMS.filter(n => n.roles.includes(data.session.role)).map(n => n.key);
+      if (allowed.includes(hash as ViewKey)) {
+        setView(hash as ViewKey);
+      } else {
+        // Mobile users land straight on natural check-in; desktop admins land on dashboard!
+        const isNarrow = window.innerWidth <= 820;
+        setView(data.session.role !== 'user' && !isNarrow ? 'dashboard' : 'checkin');
+      }
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status === 401 && allowAutoSso && isFeishuClient()) {
+        try {
+          await nativeFeishuLogin();
+          await loadBootstrap(false);
+          return;
+        } catch (ssoErr: any) {
+          setAuthError({ status: 401, message: ssoErr.message || '飞书自动免登未完成，请点击登录' });
+        }
+      } else {
+        setAuthError({ status: err?.status || 500, message: err?.message || '无法连接考勤服务' });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const runQuickPunch = async (key: string, bootData: BootstrapData) => {
+    setQuickPunchState({ title: '正在核对班次', detail: '请稍候…', loading: true });
+    try {
+      const info = await api<{ date: string; node: any; record: any }>(`/api/reminders/punch?key=${encodeURIComponent(key)}`);
+      if (info.record) {
+        setQuickPunchState({
+          title: info.node.kind === 'in' ? '已完成上线' : '已完成下线',
+          detail: `${formatShanghaiTime(info.record.punchedAt)} · ${info.node.locationName}${info.node.workstationLabel ? ` (${info.node.workstationLabel})` : ''}`,
+          loading: false,
+        });
+        return;
+      }
+      setQuickPunchState({
+        title: `正在${info.node.kind === 'in' ? '上线' : '下线'}`,
+        detail: `${info.node.locationName}${info.node.workstationLabel ? ` · ${info.node.workstationLabel}` : ''}\n正在通过飞书获取 GPS 位置…`,
+        loading: true,
+      });
+      const fix = await acquirePosition(bootData.mode);
+      const res = await api<{ record: any }>('/api/checkin', {
+        reminderKey: key,
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        accuracy: fix.accuracy,
+        coordinateSystem: fix.coordinateSystem,
+        locatedAt: new Date(fix.timestamp).toISOString(),
+      });
+      setQuickPunchState({
+        title: info.node.kind === 'in' ? '上线成功' : '下线成功',
+        detail: `${formatShanghaiTime(res.record.punched_at)} · ${res.record.location_name}\n距中心 ${res.record.distance}m，原提醒卡片将自动更新`,
+        loading: false,
+      });
+      setTimeout(() => closeFeishuWindow(), 1200);
+    } catch (err: any) {
+      setQuickPunchState({ title: '暂未完成操作', detail: err.message || '请打开今日上线页重试', loading: false, error: true });
+    }
+  };
+
+  useEffect(() => { loadBootstrap(true); }, [loadBootstrap]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const h = location.hash.slice(1) as ViewKey;
+      if (boot && NAV_ITEMS.some(n => n.key === h && n.roles.includes(boot.session.role))) {
+        setView(h);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [boot]);
+
+  const navigate = (next: string) => {
+    setMoreOpen(false);
+    setQuickPunchState(null);
+    setView(next as ViewKey);
+    if (location.hash !== `#${next}`) location.hash = next;
+  };
+
+  const handleSwitchPreview = async (val: string) => {
+    setPreviewRole(val);
+    setPreviewRoleHeader(val);
+    await loadBootstrap(false);
+  };
+
+  const handleSwitchDemoUser = async (openId: string) => {
+    setDemoOpenId(openId);
+    setDemoUserHeader(openId);
+    await loadBootstrap(false);
+  };
+
+  const handleLogout = async () => {
+    await api('/auth/logout', {});
+    location.href = '/?signedOut=1';
+  };
+
+  if (loading && !boot) {
+    return (
+      <div style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', color: 'var(--ink-secondary)' }}>
+        正在连接飞书灵活考勤…
+      </div>
+    );
+  }
+
+  if (authError || !boot) {
+    return (
+      <div style={{ maxWidth: 420, margin: '14vh auto', padding: '0 16px' }}>
+        <div className="ud-card">
+          <div className="ud-card-body" style={{ padding: 28, textAlign: 'center', display: 'grid', gap: 14 }}>
+            <div className="lark-brand-icon" style={{ width: 48, height: 48, margin: '0 auto', borderRadius: 12 }}>
+              <CheckCircle2 size={26} />
+            </div>
+            <h1 style={{ fontSize: 18 }}>登录灵活考勤</h1>
+            <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>{authError?.message || '请使用飞书企业身份进入'}</p>
+            {authError?.status === 401 || authError?.status === 403 ? (
+              <a className="ud-btn primary lg" href={`/auth/login?view=${encodeURIComponent(location.hash.slice(1))}`}>
+                使用飞书账号登录
+              </a>
+            ) : (
+              <button className="ud-btn primary lg" onClick={() => loadBootstrap(true)}>重新加载</button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (quickPunchState) {
+    return (
+      <div style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', padding: 20 }}>
+        <div className="ud-card" style={{ maxWidth: 380, width: '100%' }}>
+          <div className="ud-card-body" style={{ padding: 28, textAlign: 'center', display: 'grid', gap: 14 }}>
+            <h2 style={{ fontSize: 18 }}>{quickPunchState.title}</h2>
+            <p style={{ fontSize: 13, color: 'var(--ink-secondary)', whiteSpace: 'pre-line' }}>{quickPunchState.detail}</p>
+            {!quickPunchState.loading && (
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 6 }}>
+                <button className="ud-btn primary" onClick={() => closeFeishuWindow()}>返回飞书消息</button>
+                <button className="ud-btn" onClick={() => navigate('checkin')}>进入今日上线</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const visibleNav = NAV_ITEMS.filter(item => item.roles.includes(boot.session.role));
+  const currentNav = visibleNav.find(n => n.key === view) || visibleNav[0];
+  const isManager = boot.session.role !== 'user';
+
+  // Mobile 5-tab bar: students get Checkin / Workstations / Courses / Reports / Requests
+  const mobilePrimaryKeys: ViewKey[] = isManager
+    ? ['dashboard', 'checkin', 'workstations', 'reports']
+    : ['checkin', 'workstations', 'courses', 'reports', 'requests'];
+  const mobilePrimary = mobilePrimaryKeys.map(k => visibleNav.find(n => n.key === k)).filter(Boolean) as NavMeta[];
+  const mobileMore = visibleNav.filter(n => !mobilePrimaryKeys.includes(n.key));
+
+  const roleText = boot.session.role === 'org_admin' ? '组织管理员' : boot.session.role === 'group_admin' ? '考勤组长' : '普通成员';
+
+  return (
+    <div className="lark-shell">
+      {/* Desktop Feishu Sidebar */}
+      <aside className="lark-sidebar">
+        <div className="lark-brand">
+          <div className="lark-brand-icon"><CheckCircle2 size={18} /></div>
+          <span>灵活考勤</span>
+          {boot.mode === 'demo' && <span className="ud-tag blue" style={{ marginLeft: 'auto', fontSize: 11 }}>演示</span>}
+        </div>
+
+        <nav className="lark-nav">
+          <div className="lark-nav-group-title">个人上线与工位</div>
+          {visibleNav.filter(n => n.group === 'personal').map(item => {
+            const Icon = item.icon;
+            return (
+              <button key={item.key} className={`lark-nav-item ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+                <Icon size={17} /><span>{item.label}</span>
+              </button>
+            );
+          })}
+
+          <div className="lark-nav-group-title">{isManager ? '团队排班与报告' : '记录与排班'}</div>
+          {visibleNav.filter(n => n.group === 'manage').map(item => {
+            const Icon = item.icon;
+            const label = !isManager && item.key === 'schedules' ? '我的排班' : !isManager && item.key === 'reports' ? '我的记录' : item.label;
+            return (
+              <button key={item.key} className={`lark-nav-item ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+                <Icon size={17} /><span>{label}</span>
+              </button>
+            );
+          })}
+
+          <div className="lark-nav-group-title">配置与集成</div>
+          {visibleNav.filter(n => n.group === 'system').map(item => {
+            const Icon = item.icon;
+            return (
+              <button key={item.key} className={`lark-nav-item ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+                <Icon size={17} /><span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="lark-sidebar-footer">
+          {boot.mode === 'demo' && boot.demoUsers && (
+            <select
+              className="ud-select"
+              style={{ fontSize: 12, minHeight: 30 }}
+              value={demoOpenId}
+              onChange={e => handleSwitchDemoUser(e.target.value)}
+              aria-label="切换演示成员"
+            >
+              <option value="">切换演示身份…</option>
+              {boot.demoUsers.map(u => <option key={u.id} value={u.openId}>{u.name}</option>)}
+            </select>
+          )}
+
+          {boot.session.actualRole === 'org_admin' && boot.previewGroups.length > 0 && (
+            <select
+              className="ud-select"
+              style={{ fontSize: 12, minHeight: 30 }}
+              value={previewRole}
+              onChange={e => handleSwitchPreview(e.target.value)}
+              aria-label="只读角色预览"
+            >
+              <option value="">视角：组织管理员</option>
+              <option value="user">预览：普通成员</option>
+              {boot.previewGroups.map(g => <option key={g.id} value={`group:${g.id}`}>预览：组长 · {g.name}</option>)}
+            </select>
+          )}
+
+          <div className="lark-user-card">
+            <div className="lark-avatar">
+              {boot.session.avatarUrl ? <img src={boot.session.avatarUrl} alt="" /> : boot.session.name.slice(-1)}
+            </div>
+            <div className="lark-user-meta">
+              <strong>{boot.session.name}</strong>
+              <span>{roleText}{boot.session.previewing ? ' · 只读预览' : ''}</span>
+            </div>
+            {boot.mode === 'feishu' && (
+              <button className="ud-btn ghost sm" style={{ padding: '0 6px' }} onClick={handleLogout} title="退出登录">
+                <LogOut size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="lark-main-wrap">
+        <header className="lark-topbar">
+          <div className="lark-topbar-title">
+            <h1>{currentNav?.label || '灵活考勤'}</h1>
+            {boot.session.previewing && <span className="ud-tag amber">只读预览：{roleText}</span>}
+          </div>
+          <div className="lark-topbar-right">
+            <span style={{ fontSize: 12, color: 'var(--ink-tertiary)' }} className="tabular">
+              {boot.today}
+            </span>
+          </div>
+        </header>
+
+        <main className="lark-content">
+          {view === 'checkin' && <CheckinPage boot={boot} onToast={showToast} onNavigate={navigate} />}
+          {view === 'workstations' && <WorkstationsPage boot={boot} onToast={showToast} />}
+          {view === 'courses' && <CoursesPage boot={boot} onToast={showToast} />}
+          {view === 'dashboard' && <DashboardPage boot={boot} onNavigate={navigate} onToast={showToast} />}
+          {view === 'users' && <UsersPage boot={boot} onToast={showToast} />}
+          {view === 'schedules' && <SchedulesPage boot={boot} onToast={showToast} />}
+          {view === 'locations' && <LocationsPage boot={boot} onToast={showToast} />}
+          {view === 'corrections' && <CorrectionsPage boot={boot} onToast={showToast} />}
+          {view === 'reports' && <ReportsPage boot={boot} onToast={showToast} />}
+          {view === 'requests' && <WorkflowsPage boot={boot} onToast={showToast} />}
+          {view === 'integration' && <IntegrationPage boot={boot} onToast={showToast} />}
+        </main>
+      </div>
+
+      {/* Mobile Feishu Native Bottom Tab Bar */}
+      <nav className="lark-mobile-nav" aria-label="移动端主导航">
+        {mobilePrimary.map(item => {
+          const Icon = item.icon;
+          return (
+            <button key={item.key} className={`lark-mobile-tab ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <Icon size={20} />
+              <span>{item.mobileLabel}</span>
+            </button>
+          );
+        })}
+        {mobileMore.length > 0 && (
+          <button className={`lark-mobile-tab ${mobileMore.some(m => m.key === view) ? 'active' : ''}`} onClick={() => setMoreOpen(true)}>
+            <MoreHorizontal size={20} />
+            <span>更多</span>
+          </button>
+        )}
+      </nav>
+
+      {/* Mobile "More" Action Sheet */}
+      {moreOpen && (
+        <div className="lark-mobile-sheet-backdrop" onClick={e => { if (e.target === e.currentTarget) setMoreOpen(false); }}>
+          <div className="lark-mobile-sheet">
+            <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 12 }}>更多功能</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+              {mobileMore.map(item => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    className="ud-card"
+                    style={{ padding: '14px 8px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, fontSize: 12 }}
+                    onClick={() => navigate(item.key)}
+                  >
+                    <Icon size={20} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toastState && (
+        <div className={`ud-toast ${toastState.type}`} role="status">
+          {toastState.msg}
+        </div>
+      )}
+    </div>
+  );
+}

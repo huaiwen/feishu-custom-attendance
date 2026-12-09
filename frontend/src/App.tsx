@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard, MapPin, Armchair, BookOpen, CalendarDays, Users,
-  ClipboardCheck, BarChart3, CalendarPlus, Settings, MoreHorizontal, LogOut, CheckCircle2,
+  ClipboardCheck, BarChart3, CalendarPlus, Settings, MoreHorizontal, LogOut, CheckCircle2, HelpCircle,
 } from 'lucide-react';
 import {
   api, ApiError, acquirePosition, acquireNetworkType, closeFeishuWindow, isFeishuClient,
@@ -19,6 +19,7 @@ import { CorrectionsPage } from './pages/CorrectionsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
 import { IntegrationPage } from './pages/IntegrationPage';
+import { OnboardingTour, getTourStorageKey } from './components/OnboardingTour';
 
 type ViewKey =
   | 'dashboard' | 'checkin' | 'workstations' | 'courses'
@@ -56,6 +57,7 @@ export function App() {
   const [previewRole, setPreviewRole] = useState('');
   const [demoOpenId, setDemoOpenId] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [toastState, setToastState] = useState<{ msg: string; type: 'info' | 'success' | 'error' } | null>(null);
   const [quickPunchState, setQuickPunchState] = useState<{ title: string; detail: string; loading: boolean; error?: boolean } | null>(null);
 
@@ -68,6 +70,16 @@ export function App() {
     const t = setTimeout(() => setToastState(null), toastState.type === 'error' ? 5000 : 3000);
     return () => clearTimeout(t);
   }, [toastState]);
+
+  useEffect(() => {
+    if (!boot || quickPunchState) return;
+    try {
+      const seen = localStorage.getItem(getTourStorageKey(boot));
+      if (!seen) {
+        setTourOpen(true);
+      }
+    } catch { /* ignore */ }
+  }, [boot, quickPunchState]);
 
   const loadBootstrap = useCallback(async (allowAutoSso = true) => {
     setLoading(true);
@@ -277,7 +289,7 @@ export function App() {
           {visibleNav.filter(n => n.group === 'personal').map(item => {
             const Icon = item.icon;
             return (
-              <button key={item.key} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <button key={item.key} data-tour={`nav-${item.key}`} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
                 <Icon size={17} /><span>{item.label}</span>
               </button>
             );
@@ -288,7 +300,7 @@ export function App() {
             const Icon = item.icon;
             const label = !isManager && item.key === 'schedules' ? '我的排班' : !isManager && item.key === 'reports' ? '我的记录' : item.label;
             return (
-              <button key={item.key} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <button key={item.key} data-tour={`nav-${item.key}`} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
                 <Icon size={17} /><span>{label}</span>
               </button>
             );
@@ -298,7 +310,7 @@ export function App() {
           {visibleNav.filter(n => n.group === 'system').map(item => {
             const Icon = item.icon;
             return (
-              <button key={item.key} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <button key={item.key} data-tour={`nav-${item.key}`} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
                 <Icon size={17} /><span>{item.label}</span>
               </button>
             );
@@ -359,6 +371,15 @@ export function App() {
             {boot.session.previewing && <span className="ud-tag amber">只读预览：{roleText}</span>}
           </div>
           <div className="lark-topbar-right">
+            <button
+              type="button"
+              className="ud-btn ghost sm"
+              style={{ gap: 4, padding: '0 8px' }}
+              onClick={() => setTourOpen(true)}
+              title="查看操作引导"
+            >
+              <HelpCircle size={14} /><span>引导</span>
+            </button>
             <span style={{ fontSize: 12, color: 'var(--ink-tertiary)' }} className="tabular">
               {boot.today}
             </span>
@@ -385,14 +406,14 @@ export function App() {
         {mobilePrimary.map(item => {
           const Icon = item.icon;
           return (
-            <button key={item.key} className={`lark-mobile-tab ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+            <button key={item.key} data-tour={`mob-${item.key}`} className={`lark-mobile-tab ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
               <Icon size={20} />
               <span>{item.mobileLabel}</span>
             </button>
           );
         })}
         {mobileMore.length > 0 && (
-          <button className={`lark-mobile-tab ${mobileMore.some(m => m.key === activeView) ? 'active' : ''}`} onClick={() => setMoreOpen(true)}>
+          <button data-tour="mob-more" className={`lark-mobile-tab ${mobileMore.some(m => m.key === activeView) ? 'active' : ''}`} onClick={() => setMoreOpen(true)}>
             <MoreHorizontal size={20} />
             <span>更多</span>
           </button>
@@ -423,6 +444,14 @@ export function App() {
           </div>
         </div>
       )}
+
+      <OnboardingTour
+        boot={boot}
+        activeView={activeView}
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        onNavigate={v => navigate(v as ViewKey)}
+      />
 
       {toastState && (
         <div className={`ud-toast ${toastState.type}`} role="status">

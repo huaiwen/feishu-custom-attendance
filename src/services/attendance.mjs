@@ -199,8 +199,8 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     nextTargetHours = null;
     minutesToNext = 0;
     hint = todayStats.hours >= EGG_FULL_HOURS
-      ? `今日已攒满 ${todayStats.eggLabel || displayUnitRmb} 灵石（= ¥${todayStats.rewardRmb || displayUnitRmb}），辛苦啦！`
-      : `本段签退后即可攒满 ${displayUnitRmb} 灵石，别忘了按时签退`;
+      ? `今日已攒满 ${todayStats.eggLabel || displayUnitRmb} 灵石，辛苦啦！`
+      : `本段签退后即可攒满 ${displayUnitRmb} 灵石，记得按时签退`;
   } else if (projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
     stage = 'gathering';
     nextTargetHours = EGG_FULL_HOURS;
@@ -208,7 +208,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     const hRem = Math.floor(minutesToNext / 60);
     const mRem = minutesToNext % 60;
     const remText = hRem > 0 ? `${hRem} 小时${mRem > 0 ? ` ${mRem} 分钟` : ''}` : `${mRem} 分钟`;
-    hint = `再坚持 ${remText}，今日即可攒满 ${displayUnitRmb} 灵石（= ¥${displayUnitRmb}）`;
+    hint = `再坚持 ${remText}，今日即可攒满 ${displayUnitRmb} 灵石`;
   } else if (projectedHours > 0) {
     stage = 'warming';
     nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
@@ -221,7 +221,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     stage = 'idle';
     nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
     minutesToNext = 121;
-    hint = `1 灵石 = 1 元，下月初可提现（超 2h 按比例，满 8h 得 ${displayUnitRmb} 灵石）`;
+    hint = `本基地满 8h 可得 ${displayUnitRmb} 灵石（超 2h 按比例），下月初可提现`;
   }
 
   // Consecutive valid check-in streak (freezes on rest days, class days, leave days)
@@ -418,7 +418,7 @@ export function requestMonthlyWithdrawal(db, user, monthStr, now = new Date()) {
       action: 'withdrawal.request',
       targetType: 'spirit_withdrawal',
       targetId: id,
-      summary: `${user.name} 申请提现 ${month} 灵石：${calc.totalStones} 灵石（¥${calc.totalStones}）`,
+      summary: `${user.name} 申请提现 ${month} 灵石：${calc.totalStones} 灵石`,
     });
 
     return computeUserMonthSettlement(db, user, month, now);
@@ -464,7 +464,7 @@ export function markWithdrawalPaid(db, actor, { userId, month, note = '' }, now 
       action: 'withdrawal.paid',
       targetType: 'spirit_withdrawal',
       targetId,
-      summary: `标记已发放 ${user.name} ${m} 灵石提现：${amount} 灵石（¥${amount}）`,
+      summary: `标记已发放 ${user.name} ${m} 灵石提现：${amount} 灵石`,
     });
 
     return computeUserMonthSettlement(db, user, m, now);
@@ -1582,7 +1582,7 @@ export function formatEggsCsv(report) {
   const header = [
     '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位', '主基地满8h上限(灵石/天)',
     '统计区间', '累计工时(小时)', '网络异常次数', '满8小时天数', '超过2小时按比例天数',
-    '有效得灵石天数', '工时灵石', '签到彩蛋灵石', '合计灵石(1灵石=1元)', '可提现金额(元)',
+    '有效得灵石天数', '工时灵石', '签到彩蛋灵石', '合计灵石',
   ];
   const rangeLabel = `${report.from} ~ ${report.to}`;
   const rows = [header];
@@ -1604,7 +1604,6 @@ export function formatEggsCsv(report) {
       Number(u.workEggs || 0).toFixed(2),
       Number(u.bonusEggs || 0).toFixed(2),
       u.eggDecimal.toFixed(2),
-      u.rewardRmb.toFixed(2),
     ]);
   }
   rows.push([
@@ -1618,7 +1617,6 @@ export function formatEggsCsv(report) {
     Number(report.totals.workEggs || 0).toFixed(2),
     Number(report.totals.bonusEggs || 0).toFixed(2),
     report.totals.eggDecimal.toFixed(2),
-    report.totals.rewardRmb.toFixed(2),
   ]);
   return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
 }

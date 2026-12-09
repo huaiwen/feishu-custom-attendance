@@ -776,7 +776,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const indoorTolerant = cleanBoolean(body.indoorTolerant, '室内GPS宽容', true);
         const color = /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color.toLowerCase() : '#3370ff';
         const allowedIps = body.allowedIps !== undefined ? cleanText(body.allowedIps, '信任网络出口IP/网段', 500) : undefined;
-        const eggUnitRmb = body.eggUnitRmb !== undefined ? cleanNumber(Number(body.eggUnitRmb), '每日满8h灵石上限（1灵石=1元）', 0, 1000) : undefined;
+        const eggUnitRmb = body.eggUnitRmb !== undefined ? cleanNumber(Number(body.eggUnitRmb), '每日满8h灵石上限', 0, 1000) : undefined;
         const nowIso = new Date(nowMs).toISOString();
 
         return withTransaction(db, () => {

@@ -269,9 +269,9 @@ export function LocationsPage({ boot, onToast }: Props) {
             </div>
             {isOrgAdmin && (
               <div className="ud-field">
-                <label className="ud-field-label">满 8h 灵石上限（1灵石=1元）</label>
+                <label className="ud-field-label">满 8h 灵石上限（灵石/天）</label>
                 <input type="number" min={0} max={1000} step="1" className="ud-input tabular" value={eggUnitRmb} onChange={e => setEggUnitRmb(Number(e.target.value))} required />
-                <span className="ud-field-hint">内大默认 50 灵石/天，纪委可设 100 灵石/天</span>
+                <span className="ud-field-hint">不同基地按此上限发放灵石，如内大设 50、纪委设 100</span>
               </div>
             )}
             <div className="ud-field">

@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar, Gem, Wifi } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar, Gem, Wifi, Search, X } from 'lucide-react';
 import { api, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData } from '../types';
 import { StatusTag } from './StatusTag';
 
 interface Props {
   boot: BootstrapData;
-  users?: Array<{ id: string; name: string; departmentPath?: string }>;
+  users?: Array<{ id: string; name: string; employeeNo?: string; departmentPath?: string; researchGroup?: string }>;
+  initialUserId?: string;
   onOpenAppeal?: (node: AttendanceNode) => void;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
   reloadKey?: number;
@@ -38,20 +39,41 @@ function formatMonthTitle(monthStr: string): string {
   return `${y} 年 ${Number(m)} 月`;
 }
 
-export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, reloadKey = 0 }: Props) {
+export function MonthlyCalendarView({ boot, users = [], initialUserId = '', onOpenAppeal, onToast, reloadKey = 0 }: Props) {
   const isManager = boot.session.role !== 'user';
   const currentMonth = boot.today.slice(0, 7);
   const [month, setMonth] = useState(currentMonth);
-  const [selectedUserId, setSelectedUserId] = useState(boot.session.userId || '');
+  const [selectedUserId, setSelectedUserId] = useState(initialUserId || boot.session.userId || '');
+  const [memberSearch, setMemberSearch] = useState('');
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState(boot.today);
+
+  useEffect(() => {
+    if (initialUserId) setSelectedUserId(initialUserId);
+  }, [initialUserId]);
 
   useEffect(() => {
     if (!selectedUserId && users.length > 0) {
       setSelectedUserId(boot.session.userId || users[0].id);
     }
   }, [users, boot.session.userId, selectedUserId]);
+
+  const filteredUsers = useMemo(() => {
+    const kw = memberSearch.trim().toLowerCase();
+    if (!kw) return users;
+    return users.filter(u =>
+      [u.name, u.employeeNo, u.departmentPath, u.researchGroup]
+        .filter(Boolean)
+        .some(v => String(v).toLowerCase().includes(kw)),
+    );
+  }, [users, memberSearch]);
+
+  useEffect(() => {
+    if (memberSearch.trim() && filteredUsers.length > 0 && !filteredUsers.some(u => u.id === selectedUserId)) {
+      setSelectedUserId(filteredUsers[0].id);
+    }
+  }, [memberSearch, filteredUsers, selectedUserId]);
 
   const load = async () => {
     setLoading(true);
@@ -107,21 +129,39 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
           </div>
 
           {isManager && users.length > 0 && (
-            <select
-              className="ud-select"
-              style={{ width: 190 }}
-              value={selectedUserId}
-              onChange={e => setSelectedUserId(e.target.value)}
-            >
-              {boot.session.userId && !users.some(u => u.id === boot.session.userId) && (
-                <option value={boot.session.userId}>{boot.session.name}（本人）</option>
-              )}
-              {users.map(u => (
-                <option key={u.id} value={u.id}>
-                  {u.name}{u.id === boot.session.userId ? '（本人）' : ''}
-                </option>
-              ))}
-            </select>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: '1 1 260px', justifyContent: 'flex-end' }}>
+              <div className="ud-search-box" style={{ minWidth: 150, maxWidth: 200, flex: '1 1 150px' }}>
+                <Search size={14} />
+                <input
+                  className="ud-input"
+                  placeholder="搜姓名/工号…"
+                  value={memberSearch}
+                  onChange={e => setMemberSearch(e.target.value)}
+                />
+                {memberSearch && (
+                  <button type="button" className="ud-search-clear" onClick={() => setMemberSearch('')} aria-label="清空">
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+              <select
+                className="ud-select"
+                style={{ width: 170 }}
+                value={selectedUserId}
+                onChange={e => setSelectedUserId(e.target.value)}
+              >
+                {boot.session.userId && !filteredUsers.some(u => u.id === boot.session.userId) && !memberSearch.trim() && (
+                  <option value={boot.session.userId}>{boot.session.name}（本人）</option>
+                )}
+                {filteredUsers.length === 0 ? (
+                  <option value={selectedUserId}>无匹配成员</option>
+                ) : filteredUsers.map(u => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}{u.id === boot.session.userId ? '（本人）' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
       </div>
@@ -131,11 +171,10 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
         <div className="ud-kpi-grid" style={{ marginBottom: 0 }}>
           <div className="ud-kpi">
             <div className="ud-kpi-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Gem size={13} color="var(--purple-ink)" />本月灵石（1灵石=1元）
+              <Gem size={13} color="var(--purple-ink)" />本月灵石
             </div>
             <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>{data.summary.eggLabel} 灵石</div>
             <div className="ud-kpi-sub tabular" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span>= ¥{Number(data.summary.rewardRmb || 0).toFixed(data.summary.rewardRmb % 1 === 0 ? 0 : 2)}</span>
               {data.withdrawal?.status === 'paid' ? (
                 <span className="ud-tag green">已发放</span>
               ) : data.withdrawal?.status === 'requested' ? (
@@ -159,7 +198,7 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
                   申请提现
                 </button>
               ) : (
-                <span>· 下月初可提现</span>
+                <span>满 8h 得 {data.summary.unitRmb} 灵石 · 下月初提现</span>
               )}
             </div>
           </div>
@@ -335,7 +374,7 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
               )}
               {selectedDay.eggs > 0 && (
                 <span className="ud-tag purple" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Gem size={11} /> {selectedDay.eggLabel} 灵石（¥{selectedDay.rewardRmb}）
+                  <Gem size={11} /> {selectedDay.eggLabel} 灵石
                 </span>
               )}
             </div>

@@ -82,13 +82,23 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     assert.equal(locs.status, 200);
     assert.equal(locs.data.locations.find(l => l.id === 'loc-imu-cs').seatPrefix, 'IMU');
 
-    // 4. Role preview blocks mutating requests
+    // 4. Role preview blocks mutating requests and workstation board for ordinary users
     const blocked = await req('/api/locations', {
       method: 'POST',
       headers: { 'X-Attendance-Preview': 'user' },
       body: { name: '测试', latitude: 40.8, longitude: 111.7, radius: 100 },
     });
     assert.equal(blocked.status, 403);
+
+    const wsBlocked = await req('/api/workstations/board', {
+      headers: { 'X-Attendance-Preview': 'user' },
+    });
+    assert.equal(wsBlocked.status, 403);
+
+    const wsListBlocked = await req('/api/workstations', {
+      headers: { 'X-Attendance-Preview': 'user' },
+    });
+    assert.equal(wsListBlocked.status, 403);
 
     // 5. Courses PUT + GET
     const saveC = await req('/api/users/demo-stu1/courses', {

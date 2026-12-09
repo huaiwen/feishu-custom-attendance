@@ -726,7 +726,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
       // ============ Workstations & Live Shared-Desk Board ============
       if (url.pathname === '/api/workstations' && req.method === 'GET') {
-        requireAuth(session);
+        requireManager(session);
         const locationId = url.searchParams.get('locationId') || '';
         return json(200, { workstations: listWorkstations(db, { locationId }) });
       }
@@ -737,7 +737,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       if (url.pathname === '/api/workstations/board' && req.method === 'GET') {
-        requireAuth(session);
+        requireManager(session);
         const locationId = url.searchParams.get('locationId') || '';
         const date = url.searchParams.get('date') || clockParts(new Date(nowMs)).date;
         const period = url.searchParams.get('period') || (clockParts(new Date(nowMs)).minutes < 13 * 60 ? 'am' : 'pm');
@@ -745,17 +745,17 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       if (url.pathname === '/api/workstations/bookings' && req.method === 'POST') {
-        requireAuth(session);
+        requireManager(session);
         const body = await readJsonBody(req);
-        const targetUserId = isManager(session) && body.userId ? body.userId : session.userId;
+        const targetUserId = body.userId || session.userId;
         assert(Boolean(targetUserId), '当前账号未绑定员工档案', 400);
         return json(200, { booking: createWorkstationBooking(db, session, targetUserId, body) });
       }
 
       const bookingDelMatch = url.pathname.match(/^\/api\/workstations\/bookings\/([^/]+)$/);
       if (bookingDelMatch && req.method === 'DELETE') {
-        requireAuth(session);
-        return json(200, cancelWorkstationBooking(db, session, decodeURIComponent(bookingDelMatch[1]), isManager(session)));
+        requireManager(session);
+        return json(200, cancelWorkstationBooking(db, session, decodeURIComponent(bookingDelMatch[1]), true));
       }
 
       const wsMatch = url.pathname.match(/^\/api\/workstations(?:\/([^/]+))?$/);

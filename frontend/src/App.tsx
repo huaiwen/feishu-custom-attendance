@@ -36,10 +36,10 @@ interface NavMeta {
 
 const NAV_ITEMS: NavMeta[] = [
   { key: 'checkin', label: '今日上线', mobileLabel: '上线', icon: CheckCircle2, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
-  { key: 'workstations', label: '工位看板', mobileLabel: '工位', icon: Armchair, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'courses', label: '我的课表', mobileLabel: '课表', icon: BookOpen, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'requests', label: '请假与加班', mobileLabel: '申请', icon: CalendarPlus, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'dashboard', label: '实时看板', mobileLabel: '看板', icon: LayoutDashboard, group: 'manage', roles: ['group_admin', 'org_admin'] },
+  { key: 'workstations', label: '工位看板', mobileLabel: '工位', icon: Armchair, group: 'manage', roles: ['group_admin', 'org_admin'] },
   { key: 'reports', label: '考勤报告', mobileLabel: '报告', icon: BarChart3, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'corrections', label: '补登与申诉', mobileLabel: '补登', icon: ClipboardCheck, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'schedules', label: '排班管理', mobileLabel: '排班', icon: CalendarDays, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
@@ -231,12 +231,13 @@ export function App() {
 
   const visibleNav = NAV_ITEMS.filter(item => item.roles.includes(boot.session.role));
   const currentNav = visibleNav.find(n => n.key === view) || visibleNav[0];
+  const activeView = currentNav.key;
   const isManager = boot.session.role !== 'user';
 
-  // Mobile 5-tab bar: students get Checkin / Workstations / Courses / Reports / Requests
+  // Mobile bottom tabs: ordinary members get 4 focused tabs; managers get Dashboard/Checkin/Workstations/Reports + More
   const mobilePrimaryKeys: ViewKey[] = isManager
     ? ['dashboard', 'checkin', 'workstations', 'reports']
-    : ['checkin', 'workstations', 'courses', 'reports', 'requests'];
+    : ['checkin', 'courses', 'reports', 'requests'];
   const mobilePrimary = mobilePrimaryKeys.map(k => visibleNav.find(n => n.key === k)).filter(Boolean) as NavMeta[];
   const mobileMore = visibleNav.filter(n => !mobilePrimaryKeys.includes(n.key));
 
@@ -253,11 +254,11 @@ export function App() {
         </div>
 
         <nav className="lark-nav">
-          <div className="lark-nav-group-title">个人上线与工位</div>
+          <div className="lark-nav-group-title">个人上线与课表</div>
           {visibleNav.filter(n => n.group === 'personal').map(item => {
             const Icon = item.icon;
             return (
-              <button key={item.key} className={`lark-nav-item ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <button key={item.key} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
                 <Icon size={17} /><span>{item.label}</span>
               </button>
             );
@@ -268,7 +269,7 @@ export function App() {
             const Icon = item.icon;
             const label = !isManager && item.key === 'schedules' ? '我的排班' : !isManager && item.key === 'reports' ? '我的记录' : item.label;
             return (
-              <button key={item.key} className={`lark-nav-item ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <button key={item.key} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
                 <Icon size={17} /><span>{label}</span>
               </button>
             );
@@ -278,7 +279,7 @@ export function App() {
           {visibleNav.filter(n => n.group === 'system').map(item => {
             const Icon = item.icon;
             return (
-              <button key={item.key} className={`lark-nav-item ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+              <button key={item.key} className={`lark-nav-item ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
                 <Icon size={17} /><span>{item.label}</span>
               </button>
             );
@@ -345,17 +346,17 @@ export function App() {
         </header>
 
         <main className="lark-content">
-          {view === 'checkin' && <CheckinPage boot={boot} onToast={showToast} onNavigate={navigate} />}
-          {view === 'workstations' && <WorkstationsPage boot={boot} onToast={showToast} />}
-          {view === 'courses' && <CoursesPage boot={boot} onToast={showToast} />}
-          {view === 'dashboard' && <DashboardPage boot={boot} onNavigate={navigate} onToast={showToast} />}
-          {view === 'users' && <UsersPage boot={boot} onToast={showToast} />}
-          {view === 'schedules' && <SchedulesPage boot={boot} onToast={showToast} />}
-          {view === 'locations' && <LocationsPage boot={boot} onToast={showToast} />}
-          {view === 'corrections' && <CorrectionsPage boot={boot} onToast={showToast} />}
-          {view === 'reports' && <ReportsPage boot={boot} onToast={showToast} />}
-          {view === 'requests' && <WorkflowsPage boot={boot} onToast={showToast} />}
-          {view === 'integration' && <IntegrationPage boot={boot} onToast={showToast} />}
+          {activeView === 'checkin' && <CheckinPage boot={boot} onToast={showToast} onNavigate={navigate} />}
+          {activeView === 'workstations' && <WorkstationsPage boot={boot} onToast={showToast} />}
+          {activeView === 'courses' && <CoursesPage boot={boot} onToast={showToast} />}
+          {activeView === 'dashboard' && <DashboardPage boot={boot} onNavigate={navigate} onToast={showToast} />}
+          {activeView === 'users' && <UsersPage boot={boot} onToast={showToast} />}
+          {activeView === 'schedules' && <SchedulesPage boot={boot} onToast={showToast} />}
+          {activeView === 'locations' && <LocationsPage boot={boot} onToast={showToast} />}
+          {activeView === 'corrections' && <CorrectionsPage boot={boot} onToast={showToast} />}
+          {activeView === 'reports' && <ReportsPage boot={boot} onToast={showToast} />}
+          {activeView === 'requests' && <WorkflowsPage boot={boot} onToast={showToast} />}
+          {activeView === 'integration' && <IntegrationPage boot={boot} onToast={showToast} />}
         </main>
       </div>
 
@@ -364,14 +365,14 @@ export function App() {
         {mobilePrimary.map(item => {
           const Icon = item.icon;
           return (
-            <button key={item.key} className={`lark-mobile-tab ${view === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
+            <button key={item.key} className={`lark-mobile-tab ${activeView === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)}>
               <Icon size={20} />
               <span>{item.mobileLabel}</span>
             </button>
           );
         })}
         {mobileMore.length > 0 && (
-          <button className={`lark-mobile-tab ${mobileMore.some(m => m.key === view) ? 'active' : ''}`} onClick={() => setMoreOpen(true)}>
+          <button className={`lark-mobile-tab ${mobileMore.some(m => m.key === activeView) ? 'active' : ''}`} onClick={() => setMoreOpen(true)}>
             <MoreHorizontal size={20} />
             <span>更多</span>
           </button>

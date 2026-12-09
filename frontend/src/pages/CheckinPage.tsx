@@ -320,7 +320,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             <div>
               <div style={{ fontWeight: 600, fontSize: 15 }}>{data.schedule.sourceLabel || '今日未安排考勤班次'}</div>
               <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginTop: 4 }}>
-                今日无需上下线；如需临时来实验室，可去「工位」查看空闲工位。
+                今日无排班，好好休息或自由安排科研进度。
               </p>
             </div>
           </>
@@ -444,24 +444,24 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         ) : null}
       </div>
 
-      {/* Quick Utility Shortcuts (Workstations + Courses) */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-        <button
-          type="button"
-          className="ud-card"
-          style={{ padding: '12px 14px', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 10 }}
-          onClick={() => onNavigate('workstations')}
-        >
-          <div style={{ width: 34, height: 34, borderRadius: 8, background: 'var(--purple-bg)', color: 'var(--purple-ink)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
-            <Armchair size={18} />
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>工位与临时预约</div>
-            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-              {data.todayBookings.length ? `今日已约 ${data.todayBookings[0].code}` : '查看共享与空余工位'}
+      {/* Quick Utility Shortcuts */}
+      <div style={{ display: 'grid', gridTemplateColumns: boot.session.role !== 'user' ? '1fr 1fr' : '1fr', gap: 10 }}>
+        {boot.session.role !== 'user' && (
+          <button
+            type="button"
+            className="ud-card"
+            style={{ padding: '12px 14px', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 10 }}
+            onClick={() => onNavigate('workstations')}
+          >
+            <div style={{ width: 34, height: 34, borderRadius: 8, background: 'var(--purple-bg)', color: 'var(--purple-ink)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
+              <Armchair size={18} />
             </div>
-          </div>
-        </button>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>房间工位看板</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>查看各基地在线与共享工位</div>
+            </div>
+          </button>
+        )}
 
         <button
           type="button"
@@ -474,7 +474,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>我的课表标记</div>
-            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>标记上课中自动免登与释位</div>
+            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>标记上课中自动免登</div>
           </div>
         </button>
       </div>

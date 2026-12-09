@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { IMU_CLASS_SLOTS, formatPrefixedSeatCode, withTransaction, writeAuditLog } from '../db/index.mjs';
 import { assert, assertObject, cleanText, cleanNumber } from './errors.mjs';
 import { validDate, isoWeekday } from './geo.mjs';
-import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
+import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt } from './schedule-engine.mjs';
 import { loadRecordsAndCorrections, evaluateUserDayNodes } from './attendance.mjs';
 
 export const SEAT_TYPE_LABELS = {
@@ -598,7 +598,7 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am', man
     let presenceLabel = '无排班';
     let onlineAt = punchedNode?.record?.punchedAt || null;
 
-    if (user.exempt_attendance) {
+    if (isEffectivelyExempt(user, ctx.groupsById)) {
       presence = 'exempt';
       presenceLabel = '免签';
     } else if (punchedNode && hasAbnormal) {
@@ -720,6 +720,26 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am', man
     }
 
     const hasMyGroupMember = assigneeStates.some(s => s.inMyGroup) || deskBookings.some(b => b.inMyGroup);
+    const currentExpected = [
+      ...activeAssignees.map(a => ({
+        userId: a.userId,
+        userName: a.userName,
+        presence: a.presence,
+        presenceLabel: a.presenceLabel,
+        onlineAt: a.onlineAt,
+        inMyGroup: a.inMyGroup,
+        isBooking: false,
+      })),
+      ...deskBookings.map(b => ({
+        userId: b.userId,
+        userName: b.userName,
+        presence: b.presence,
+        presenceLabel: b.presence === 'online' ? '在线' : '临时认领',
+        onlineAt: b.onlineAt,
+        inMyGroup: b.inMyGroup,
+        isBooking: true,
+      })),
+    ];
 
     return {
       ...desk,
@@ -727,6 +747,7 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am', man
       statusLabel,
       canBook,
       hasMyGroupMember,
+      currentExpected,
       assigneeStates,
       bookings: deskBookings,
     };

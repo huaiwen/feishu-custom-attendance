@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { assert, assertObject } from './errors.mjs';
 import { clockParts, shanghaiTimestampMs } from './geo.mjs';
-import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
+import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt } from './schedule-engine.mjs';
 import { loadRecordsAndCorrections, evaluateUserDayNodes, buildAttendanceReport, STATUS_LABELS } from './attendance.mjs';
 import { runAutoSpotChecks } from './presence.mjs';
 
@@ -251,7 +251,7 @@ export function buildWidgetPayload(db, user, now = new Date()) {
     leadership: leadGroup ? { groupName: leadGroup.name, groupCount: ledGroups.length } : null,
     punches,
     remaining,
-    exempt: Boolean(user.exempt_attendance),
+    exempt: isEffectivelyExempt(user, ctx.groupsById),
     inClassCount: nodes.filter(n => n.status === 'in_class').length,
     onLeaveCount: nodes.filter(n => n.status === 'on_leave').length,
   };
@@ -324,7 +324,7 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
       const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, activeUsers.map(u => u.id), today, today);
 
       for (const user of activeUsers) {
-        if (user.exempt_attendance || user.app_reachable === 'out_of_scope') continue;
+        if (isEffectivelyExempt(user, ctx.groupsById) || user.app_reachable === 'out_of_scope') continue;
         const pref = getReminderPreferences(db, user.id, user.role);
         if (!pref.checkinEnabled) continue;
 

@@ -18,7 +18,7 @@ import {
 } from './services/workstations.mjs';
 import {
   validateSegments, validateRuleInput, resolveScheduleMatrix, resolveUserDaySchedule,
-  loadScheduleContext, upsertScheduleOverrides,
+  loadScheduleContext, upsertScheduleOverrides, isEffectivelyExempt,
 } from './services/schedule-engine.mjs';
 import {
   evaluateUserDayNodes, loadRecordsAndCorrections, submitPunch,
@@ -123,6 +123,7 @@ function enrichUser(db, u, groupsMap, usersMap, adminOpenIds) {
     ? 'org_admin'
     : managedGroups.length > 0 || u.role === 'group_admin' ? 'group_admin' : 'user';
 
+  const effExempt = isEffectivelyExempt(u, groupsMap);
   return {
     id: u.id,
     bound: Boolean(u.open_id),
@@ -146,8 +147,8 @@ function enrichUser(db, u, groupsMap, usersMap, adminOpenIds) {
     managedGroupIds: managedGroups,
     managedLocationIds: managedLocations,
     isBootstrapAdmin,
-    exemptAttendance: Boolean(u.exempt_attendance),
-    exemptReason: u.exempt_reason,
+    exemptAttendance: effExempt,
+    exemptReason: u.exempt_reason || (effExempt ? '教师组自动免签' : ''),
     notes: u.notes,
     active: Boolean(u.active),
     workstations,
@@ -1203,6 +1204,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const companionStats = buildBaseCompanionStats(db, user, nodes, nowDate);
         const pendingSpotChecks = getUserPendingSpotChecks(db, user.id, nowDate);
 
+        const effectiveExempt = isEffectivelyExempt(user, ctx.groupsById);
         return json(200, {
           today,
           now: nowDate.toISOString(),
@@ -1211,8 +1213,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             name: user.name,
             employeeNo: user.employee_no,
             memberType: user.member_type,
-            exemptAttendance: Boolean(user.exempt_attendance),
-            exemptReason: user.exempt_reason,
+            exemptAttendance: effectiveExempt,
+            exemptReason: user.exempt_reason || (effectiveExempt ? '教师组自动免签' : ''),
           },
           workstations,
           todayBookings,

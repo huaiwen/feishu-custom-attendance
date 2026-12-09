@@ -358,7 +358,7 @@ export function ReportsPage({ boot, onToast }: Props) {
             <div style={{ padding: '11px 16px', borderBottom: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
               <span>按打卡基地核算灵石：当日累计满 8h 拿满基地日上限（超过 2h 按比例，≤ 2h 不计）；签到彩蛋额外 +1 灵石，下月初开放提现。</span>
             </div>
-            <div className="ud-table-wrap">
+            <div className="ud-table-wrap desktop-only-table">
               <table className="ud-table">
                 <thead>
                   <tr>
@@ -485,9 +485,75 @@ export function ReportsPage({ boot, onToast }: Props) {
                 </tbody>
               </table>
             </div>
+
+            {/* Mobile Card List for Spirit Stone Settlement */}
+            <div className="mobile-card-list">
+              {filteredByUser.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)', fontSize: 13 }}>未找到匹配的成员记录</div>
+              ) : [...filteredByUser]
+                .sort((a: any, b: any) => (b.eggs || 0) - (a.eggs || 0) || b.totalHours - a.totalHours || a.name.localeCompare(b.name, 'zh-CN'))
+                .map((u: any) => {
+                  const w = withdrawals[u.userId];
+                  return (
+                    <div key={u.userId} className="mobile-row-card">
+                      <div className="mobile-row-head">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <button
+                            type="button"
+                            className="ud-btn text sm"
+                            style={{ padding: 0, height: 'auto', fontWeight: 600, fontSize: 14, color: 'var(--ink-primary)' }}
+                            onClick={() => openMemberCalendar(u.userId)}
+                          >
+                            {u.name} <Calendar size={12} style={{ marginLeft: 3, color: 'var(--lark-blue)' }} />
+                          </button>
+                          {u.exemptAttendance && <span className="ud-tag purple">免签</span>}
+                          {u.networkAnomalies > 0 && <span className="ud-tag amber">网异{u.networkAnomalies}</span>}
+                        </div>
+                        <strong className="tabular" style={{ color: u.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)', display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 15 }}>
+                          <Gem size={13} />{u.eggLabel} 灵石
+                        </strong>
+                      </div>
+                      <div className="mobile-row-meta tabular">
+                        <span>{u.primaryLocationName || '未绑基地'}（满8h得{u.primaryEggUnitRmb ?? 50}）</span>
+                        <span>累计 {u.totalHours.toFixed(1)}h</span>
+                        <span>满8h {u.fullDays}天 · 比例 {u.partialDays}天</span>
+                        {Number(u.bonusEggs || 0) > 0 && <span className="ud-tag amber">彩蛋+{u.bonusEggs}</span>}
+                      </div>
+                      {isSingleMonth && (
+                        <div className="mobile-row-foot">
+                          <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                            {w?.status === 'paid' ? '已发放' : w?.status === 'requested' ? '已申请提现' : !isCompletedMonth ? '下月初可提现' : '待提现'}
+                          </span>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            {w?.status === 'paid' ? (
+                              <span className="ud-tag green">已发放</span>
+                            ) : w?.status === 'requested' && isManager && !boot.session.previewing ? (
+                              <button type="button" className="ud-btn sm primary" disabled={payingUserId === u.userId} onClick={() => handleMarkPaid(u.userId, u.name, u.eggs)}>
+                                标记已发放
+                              </button>
+                            ) : isCompletedMonth && u.eggs > 0 ? (
+                              <>
+                                {u.userId === boot.session.userId && !boot.session.previewing && (
+                                  <button type="button" className="ud-btn sm primary" onClick={handleSelfWithdraw}>申请提现</button>
+                                )}
+                                {isManager && !boot.session.previewing && (
+                                  <button type="button" className="ud-btn sm" disabled={payingUserId === u.userId} onClick={() => handleMarkPaid(u.userId, u.name, u.eggs)}>
+                                    标记发放
+                                  </button>
+                                )}
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
           </div>
         ) : (subTab === 'anomalies' || subTab === 'allNodes') ? (
-          <div className="ud-table-wrap">
+          <>
+          <div className="ud-table-wrap desktop-only-table">
             <table className="ud-table">
               <thead>
                 <tr>
@@ -581,6 +647,62 @@ export function ReportsPage({ boot, onToast }: Props) {
               </tbody>
             </table>
           </div>
+
+          {/* Mobile Card List for Anomalies / All Nodes */}
+          <div className="mobile-card-list">
+            {(subTab === 'anomalies' ? filteredAnomalies : filteredNodes).length === 0 ? (
+              <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)', fontSize: 13 }}>
+                {normalizedQuery ? '未找到匹配该关键词的记录' : '当前筛选条件下暂无记录'}
+              </div>
+            ) : (subTab === 'anomalies' ? filteredAnomalies : filteredNodes).map((n: AttendanceNode) => (
+              <div key={n.key} className="mobile-row-card">
+                <div className="mobile-row-head">
+                  <div>
+                    <strong style={{ fontSize: 14 }}>{n.userName}</strong>
+                    <span className="tabular" style={{ fontSize: 11, color: 'var(--ink-secondary)', marginLeft: 6 }}>
+                      {n.date} {n.scheduledStart}–{n.scheduledEnd} {n.kind === 'in' ? '签' : '退'}
+                    </span>
+                  </div>
+                  <StatusTag status={n.status} text={n.status === 'pending' ? (n.kind === 'in' ? '待签到' : '待签退') : undefined} />
+                </div>
+                <div className="mobile-row-meta">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <MapPin size={12} color={n.locationColor} />{n.locationName}{n.workstationLabel ? ` · ${n.workstationLabel}` : ''}
+                  </span>
+                  {n.record ? (
+                    <span className="tabular">
+                      实签 {formatShanghaiTime(n.record.punchedAt).slice(0, 5)}
+                      {n.record.distance !== null ? ` · ${n.record.distance}m` : ''}
+                    </span>
+                  ) : n.status === 'in_class' ? (
+                    <span>上课中：{n.courses.map(c => c.courseName).join('、')}</span>
+                  ) : n.status === 'on_leave' ? (
+                    <span>请假免签</span>
+                  ) : null}
+                </div>
+                {n.record?.networkAnomaly && (
+                  <div>
+                    <span className="ud-tag amber" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <AlertTriangle size={11} />网络异常：{n.record.networkAnomalyReason}
+                    </span>
+                  </div>
+                )}
+                {(n.userId === boot.session.userId && ['missing', 'late', 'early'].includes(n.status) && !n.correction) || n.correction ? (
+                  <div className="mobile-row-foot">
+                    <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>{n.record?.note || ''}</span>
+                    {n.userId === boot.session.userId && ['missing', 'late', 'early'].includes(n.status) && !n.correction ? (
+                      <button className="ud-btn sm primary" onClick={() => { setAppealNode(n); setReasonType('gps_drift'); setReasonDetail(''); }}>
+                        申请补签
+                      </button>
+                    ) : n.correction ? (
+                      <span className="ud-tag gray">申诉：{n.correction.status === 'pending' ? '待审' : n.correction.status === 'approved' ? '已过' : '驳回'}</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          </>
         ) : subTab === 'byLocation' ? (
           <div className="ud-table-wrap">
             <table className="ud-table">

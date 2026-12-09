@@ -260,18 +260,32 @@ function findOverlappingCourses(courses, date, segStart, segEnd) {
   return matches;
 }
 
+export function isTeacherGroupName(name) {
+  return /教师|老师/.test(String(name || ''));
+}
+
+export function isEffectivelyExempt(user, groupsById = null) {
+  if (!user) return false;
+  if (user.exempt_attendance) return true;
+  if (user.member_type === 'teacher') return true;
+  const grp = user.group_id && groupsById ? groupsById.get(user.group_id) : null;
+  if (grp && isTeacherGroupName(grp.name)) return true;
+  return false;
+}
+
 export function resolveUserDaySchedule(user, date, ctx) {
-  if (user.exempt_attendance) {
+  if (isEffectivelyExempt(user, ctx?.groupsById)) {
+    const reason = user.exempt_reason || '教师组免签';
     return {
       userId: user.id,
       date,
       source: 'exempt',
-      sourceLabel: user.exempt_reason || '免签',
+      sourceLabel: reason,
       ruleId: null,
       overrideId: null,
       isRestDay: false,
       exempt: true,
-      note: user.exempt_reason || '',
+      note: reason,
       segments: [],
     };
   }

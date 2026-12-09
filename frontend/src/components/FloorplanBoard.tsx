@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock, Sparkles, Layers, Edit3 } from 'lucide-react';
+import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock, Sparkles, Layers, Edit3, Users } from 'lucide-react';
 import { formatShanghaiTime } from '../api/client';
 import type { LocationLayout, LayoutCell } from '../types';
 import { Drawer } from './Drawer';
@@ -210,11 +210,13 @@ export function FloorplanBoard({
     const clickable = editing || Boolean(onEditDesk);
     const isMyGroupDesk = Boolean(desk.hasMyGroupMember);
     const dimOther = Boolean(onlyMyGroup && !isMyGroupDesk);
+    const isShared = desk.seatType === 'shared' || (desk.assigneeStates?.length || 0) > 1;
+    const expectedList: any[] = desk.currentExpected || [];
     return (
       <div
         key={cell.id}
         style={{ ...style, cursor: clickable ? 'pointer' : undefined }}
-        title={editing ? '点击调整排布位置' : onEditDesk ? '点击编辑工位与绑定成员' : undefined}
+        title={editing ? '点击调整排布位置' : onEditDesk ? '点击编辑工位与绑定成员' : isShared ? '共享工位' : undefined}
         className={`fp-cell fp-desk status-${desk.status} ${editing ? 'is-editing' : ''} ${isMyGroupDesk ? 'is-my-group' : ''} ${dimOther ? 'dim-other-group' : ''}`}
         onClick={() => {
           if (editing) openEditorForSlot(cell.row, cell.col, cell);
@@ -222,10 +224,18 @@ export function FloorplanBoard({
         }}
       >
         <div className="fp-desk-top">
-          <strong className="fp-desk-code tabular">
-            {desk.displayCode || desk.code}
+          <strong className="fp-desk-code tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span>{desk.displayCode || desk.code}</span>
+            {isShared && (
+              <span
+                title="共享工位"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: 4, background: 'var(--purple-bg)', color: 'var(--purple-ink)' }}
+              >
+                <Users size={10} />
+              </span>
+            )}
             {isMyGroupDesk && (
-              <span style={{ marginLeft: 4, fontSize: 10, padding: '0 4px', borderRadius: 3, background: 'var(--lark-blue)', color: '#fff', fontWeight: 600 }}>本组</span>
+              <span style={{ fontSize: 10, padding: '0 4px', borderRadius: 3, background: 'var(--lark-blue)', color: '#fff', fontWeight: 600 }}>本组</span>
             )}
           </strong>
           <span className="fp-desk-pill">
@@ -239,15 +249,48 @@ export function FloorplanBoard({
           </span>
         </div>
 
+        {/* Shared Desk: Explicitly highlight who should come in the current period */}
+        {isShared && (desk.assigneeStates?.length > 0 || activeBooking) && (
+          <div style={{
+            fontSize: 11,
+            fontWeight: 600,
+            padding: '2px 6px',
+            borderRadius: 4,
+            background: expectedList.length > 1
+              ? 'rgba(255, 136, 0, 0.14)'
+              : expectedList.length === 1
+                ? 'rgba(51, 112, 255, 0.10)'
+                : 'rgba(0, 0, 0, 0.04)',
+            color: expectedList.length > 1
+              ? 'var(--amber-ink)'
+              : expectedList.length === 1
+                ? 'var(--lark-blue-hover)'
+                : 'var(--ink-tertiary)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+            {expectedList.length > 1
+              ? `同用冲突：${expectedList.map(e => e.userName).join('、')}`
+              : expectedList.length === 1
+                ? `当前应来：${expectedList[0].userName}${expectedList[0].isBooking ? '(临时)' : ''}`
+                : '本时段均无须到岗'}
+          </div>
+        )}
+
         <div className="fp-desk-people">
           {desk.assigneeStates?.length > 0 ? (
             desk.assigneeStates.map((st: any) => (
-              <div key={st.userId} className={`fp-person p-${st.presence}`}>
+              <div
+                key={st.userId}
+                className={`fp-person p-${st.presence}`}
+                style={{ opacity: isShared && !st.occupying ? 0.58 : 1 }}
+              >
                 <span className="fp-person-name" style={{ color: st.inMyGroup ? 'var(--lark-blue-hover)' : undefined }}>
                   {st.userName}
                 </span>
                 <span className="fp-person-meta">
-                  {st.presence === 'online' && st.onlineAt ? formatShanghaiTime(st.onlineAt) : st.presenceLabel}
+                  {st.presence === 'online' && st.onlineAt ? formatShanghaiTime(st.onlineAt).slice(0, 5) : st.presenceLabel}
                 </span>
               </div>
             ))
@@ -365,6 +408,9 @@ export function FloorplanBoard({
                 <span className="fp-legend-item"><i className="fp-dot missing" />未签到 {board.summary.missing}</span>
                 <span className="fp-legend-item"><i className="fp-dot conflict" />冲突 {board.summary.conflict}</span>
                 <span className="fp-legend-item"><i className="fp-dot temp" />空闲 {board.summary.available}</span>
+                <span className="fp-legend-item" style={{ color: 'var(--purple-ink)' }}>
+                  <Users size={11} />共享工位
+                </span>
               </div>
               {editable && (
                 <>

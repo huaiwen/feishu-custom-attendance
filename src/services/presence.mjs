@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeAuditLog } from '../db/index.mjs';
 import { assert, cleanNumber, cleanText } from './errors.mjs';
 import { clockParts, evaluateLocation, timeToMinutes } from './geo.mjs';
-import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
+import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt } from './schedule-engine.mjs';
 
 export const SPOT_CHECK_BONUS_EGGS = 1;
 
@@ -538,6 +538,7 @@ export async function runAutoSpotChecks(db, { config, sendCard, now = new Date()
 
   let triggered = 0;
   for (const user of users) {
+    if (isEffectivelyExempt(user, groupMap)) continue;
     const grp = groupMap.get(user.group_id);
     if (!grp) continue;
     const daySchedule = resolveUserDaySchedule(user, today, ctx);

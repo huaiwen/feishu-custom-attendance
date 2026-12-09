@@ -563,3 +563,42 @@ test('连续签到满3天自动发忘签补救卡（幂等）、签到彩蛋奖�
   const rescue = sentCards.find(c => c.openId === stu.open_id);
   assert.ok(rescue && rescue.title.includes('防白干提醒'));
 });
+
+test('教师组成员自动免签，且共享工位排布图准确标出当前时段应来人员', () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const nowIso = '2026-12-09T09:00:00+08:00';
+  db.prepare(`
+    INSERT INTO attendance_groups(id, name, description, class_exempt_mode, created_at, updated_at)
+    VALUES ('grp-teachers', '教师组', '自动免签', 'any_overlap', ?, ?)
+  `).run(nowIso, nowIso);
+  db.prepare(`
+    INSERT INTO users(id, open_id, name, member_type, group_id, role, exempt_attendance, active, created_at, updated_at)
+    VALUES ('u-prof-li', 'ou_prof_li', '李老师', 'phd', 'grp-teachers', 'user', 0, 1, ?, ?)
+  `).run(nowIso, nowIso);
+
+  const prof = db.prepare('SELECT * FROM users WHERE id = ?').get('u-prof-li');
+  const rep = buildAttendanceReport(db, [prof], { from: '2026-12-09', to: '2026-12-09' }, new Date('2026-12-09T20:00:00+08:00'));
+  assert.equal(rep.totals.expected, 0);
+  assert.equal(rep.totals.missing, 0);
+  assert.equal(rep.totals.exemptUsers, 1);
+
+  // Shared desk with 2 students: put stu1 in class during Wed AM, verify currentExpected shows only stu2
+  const stu1 = db.prepare('SELECT id FROM users WHERE id = ?').get('demo-stu1');
+  const stu2 = db.prepare('SELECT id FROM users WHERE id = ?').get('demo-stu2');
+  saveUserCourses(db, actor, stu1.id, [
+    { weekday: 3, slotIndex: 1, courseName: '高级算法', classroom: '主楼101', weekParity: 'all' },
+  ]);
+  saveWorkstation(db, actor, null, {
+    locationId: 'loc-imu-cs',
+    zone: '共享测试',
+    code: 'S99',
+    seatType: 'shared',
+    capacity: 1,
+    assigneeIds: [stu1.id, stu2.id],
+  });
+  const board = buildWorkstationBoard(db, { locationId: 'loc-imu-cs', date: '2026-12-09', period: 'am' }, new Date('2026-12-09T09:00:00+08:00'));
+  const sharedDesk = board.workstations.find(w => w.code === 'S99');
+  assert.ok(sharedDesk);
+  assert.equal(sharedDesk.currentExpected.length, 1);
+  assert.equal(sharedDesk.currentExpected[0].userId, stu2.id);
+});

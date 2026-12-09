@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { withTransaction, writeAuditLog } from '../db/index.mjs';
 import { assert, assertObject, cleanText } from './errors.mjs';
 import { clockParts, timeToMinutes, validDate, enumerateDates, evaluateLocation } from './geo.mjs';
-import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
+import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt } from './schedule-engine.mjs';
 import { evaluateNetworkContext, getVoidedSegmentKeys, computeUserTrustProfile } from './presence.mjs';
 
 export const EGG_UNIT_RMB = 50;
@@ -703,7 +703,7 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
       employeeNo: user.employee_no || '',
       memberType: user.member_type || 'phd',
       departmentPath: user.department_path || '',
-      exemptAttendance: Boolean(user.exempt_attendance),
+      exemptAttendance: isEffectivelyExempt(user, ctx.groupsById),
     },
     withdrawal,
     summary: {
@@ -1310,7 +1310,8 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     const primaryWs = userWs.find(w => w.is_primary) || userWs[0] || null;
     const primaryLoc = primaryWs ? ctx.locationsById.get(primaryWs.location_id) : null;
 
-    if (user.exempt_attendance) totals.exemptUsers++;
+    const effectiveExempt = isEffectivelyExempt(user, ctx.groupsById);
+    if (effectiveExempt) totals.exemptUsers++;
 
     const uSummary = {
       userId: user.id,
@@ -1322,8 +1323,8 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
       researchGroup: user.research_group || '',
       advisorName: user.advisor_name || '',
       groupId: user.group_id || '',
-      exemptAttendance: Boolean(user.exempt_attendance),
-      exemptReason: user.exempt_reason || '',
+      exemptAttendance: effectiveExempt,
+      exemptReason: user.exempt_reason || (effectiveExempt ? '教师组免签' : ''),
       primaryLocationName: primaryLoc?.short_name || primaryLoc?.name || '',
       primaryEggUnitRmb: Number(primaryLoc?.egg_unit_rmb ?? EGG_UNIT_RMB),
       primaryWorkstationLabel: primaryWs ? [primaryLoc?.seat_prefix ? `${primaryLoc.seat_prefix}-${primaryWs.code}` : primaryWs.code, primaryWs.building_room].filter(Boolean).join(' · ') : '',
@@ -1458,7 +1459,8 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
   const report = buildAttendanceReport(db, visibleUsers, { from: today, to: today }, now);
 
   const visibleIds = new Set(visibleUsers.map(u => u.id));
-  const groupsMap = new Map(db.prepare('SELECT id, name FROM attendance_groups').all().map(g => [g.id, g.name]));
+  const groupsObjMap = new Map(db.prepare('SELECT id, name FROM attendance_groups').all().map(g => [g.id, g]));
+  const groupsMap = new Map([...groupsObjMap.entries()].map(([id, g]) => [id, g.name]));
   const userNodesMap = new Map();
   for (const n of report.nodes) {
     if (!userNodesMap.has(n.userId)) userNodesMap.set(n.userId, []);
@@ -1488,7 +1490,8 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
     const allLeave = uNodes.length > 0 && uNodes.every(n => n.status === 'on_leave');
     const allExcused = uNodes.length > 0 && uNodes.every(n => ['on_leave', 'in_class'].includes(n.status));
 
-    if (u.exempt_attendance) {
+    const effExempt = isEffectivelyExempt(u, groupsObjMap);
+    if (effExempt) {
       todayStatus = 'exempt';
       todayStatusLabel = '免签';
     } else if (uNodes.length === 0) {
@@ -1528,7 +1531,7 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
       groupId: u.group_id || '',
       groupName: u.group_id ? (groupsMap.get(u.group_id) || '') : '未分组',
       researchGroup: u.research_group || '',
-      exemptAttendance: Boolean(u.exempt_attendance),
+      exemptAttendance: effExempt,
       hasWorkstation: wsAssignedSet.has(u.id),
       primaryLocationName: uSum?.primaryLocationName || '',
       primaryWorkstationLabel: uSum?.primaryWorkstationLabel || '',

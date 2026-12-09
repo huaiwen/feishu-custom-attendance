@@ -158,7 +158,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
             </div>
           )}
 
-          <div className="ud-table-wrap">
+          <div className="ud-table-wrap desktop-only-table">
             <table className="ud-table">
               <thead>
                 <tr>
@@ -257,6 +257,56 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               </tbody>
             </table>
           </div>
+
+          {/* Mobile Card List for Spot Checks */}
+          <div className="mobile-card-list">
+            {loading ? (
+              <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)' }}>加载中…</div>
+            ) : spotChecks.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)', fontSize: 13 }}>暂无在位抽查记录</div>
+            ) : spotChecks.map(sc => {
+              const st = SPOT_STATUS_MAP[sc.status] || { label: sc.status, tone: 'gray' };
+              return (
+                <div key={sc.id} className="mobile-row-card">
+                  <div className="mobile-row-head">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 14 }}>{sc.userName}</strong>
+                      {trustMap[sc.userId] && (
+                        <span className={`ud-tag ${trustMap[sc.userId].tier === 'high' ? 'green' : trustMap[sc.userId].tier === 'watch' ? 'amber' : 'gray'}`}>
+                          {trustMap[sc.userId].label}
+                        </span>
+                      )}
+                    </div>
+                    <span className={`ud-tag ${st.tone}`}>{st.label}</span>
+                  </div>
+                  <div className="mobile-row-meta tabular">
+                    <span>{sc.date} · {formatShanghaiTime(sc.triggeredAt).slice(0, 5)}–{formatShanghaiTime(sc.expiresAt).slice(0, 5)}</span>
+                    <span>{sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''}</span>
+                    {sc.distance !== null && sc.distance !== undefined && <span>距基地 {sc.distance}m</span>}
+                    {sc.bonusEggs > 0 && <span className="ud-tag purple">+{sc.bonusEggs} 灵石</span>}
+                  </div>
+                  {sc.networkAnomaly && (
+                    <div>
+                      <span className="ud-tag amber"><AlertTriangle size={11} />网络异常：{sc.networkAnomalyReason}</span>
+                    </div>
+                  )}
+                  {isManager && (
+                    <div className="mobile-row-foot">
+                      <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>{sc.triggerMode === 'auto' ? '系统随机' : '手动抽查'}</span>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        {sc.status !== 'excused' && sc.status !== 'passed' && (
+                          <button className="ud-btn sm" onClick={() => handleReviewSpotCheck(sc.id, 'excused')}>合理免扣</button>
+                        )}
+                        {sc.status !== 'voided' && (
+                          <button className="ud-btn sm danger" onClick={() => handleReviewSpotCheck(sc.id, 'voided')}>作废工时</button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : (
       <div className="ud-card">
@@ -276,7 +326,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           )}
         </div>
 
-        <div className="ud-table-wrap">
+        <div className="ud-table-wrap desktop-only-table">
           <table className="ud-table">
             <thead>
               <tr>
@@ -342,6 +392,45 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               ))}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Card List for Corrections */}
+        <div className="mobile-card-list">
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)' }}>加载中…</div>
+          ) : items.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)', fontSize: 13 }}>暂无补签或异常申诉记录</div>
+          ) : items.map(item => (
+            <div key={item.id} className="mobile-row-card">
+              <div className="mobile-row-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <strong style={{ fontSize: 14 }}>{item.userName}</strong>
+                  <StatusTag status={item.originalStatus} />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {item.usedCoupon && <span className="ud-tag purple">补救卡</span>}
+                  <StatusTag status={item.status} />
+                </div>
+              </div>
+              <div className="mobile-row-meta tabular">
+                <span>{item.date} · {item.kind === 'in' ? '签到' : '签退'}（{item.requestedTime}）</span>
+                <span>{item.locationName || '—'}{item.workstationLabel ? ` · ${item.workstationLabel}` : ''}</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                <strong>{item.reasonLabel}：</strong>{item.reasonDetail}
+              </div>
+              {item.status === 'pending' && item.canReview ? (
+                <div className="mobile-row-foot">
+                  <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>待审核</span>
+                  <button className="ud-btn sm primary" onClick={() => { setReviewing(item); setReviewNote(''); }}>
+                    立即审核
+                  </button>
+                </div>
+              ) : item.reviewNote ? (
+                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>审核说明：{item.reviewNote}</div>
+              ) : null}
+            </div>
+          ))}
         </div>
       </div>
       )}

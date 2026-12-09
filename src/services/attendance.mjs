@@ -579,8 +579,23 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
     .filter(u => u.app_reachable === 'out_of_scope')
     .map(u => ({ id: u.id, name: u.name, departmentPath: u.department_path }));
 
+  const groupAdminUserIds = new Set(
+    db.prepare('SELECT DISTINCT user_id FROM group_admins').all().map(r => r.user_id),
+  );
+  const teacherGroupIds = new Set(
+    db.prepare('SELECT id, name FROM attendance_groups').all()
+      .filter(g => /教师|老师/.test(g.name || ''))
+      .map(g => g.id),
+  );
   const unboundWorkstationUsers = visibleUsers
-    .filter(u => !u.exempt_attendance)
+    .filter(u =>
+      !u.exempt_attendance
+      && u.member_type !== 'teacher'
+      && u.role !== 'org_admin'
+      && u.role !== 'group_admin'
+      && !groupAdminUserIds.has(u.id)
+      && !(u.group_id && teacherGroupIds.has(u.group_id)),
+    )
     .filter(u => !db.prepare('SELECT 1 FROM workstation_assignments WHERE user_id = ? LIMIT 1').get(u.id))
     .map(u => ({ id: u.id, name: u.name }));
 

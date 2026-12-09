@@ -97,7 +97,7 @@ function ensureDefaultData(db, { mode, seedDemo }) {
         { start: '09:00', end: '12:00', locationMode: 'primary_workstation', locationId: null },
         { start: '14:30', end: '18:00', locationMode: 'primary_workstation', locationId: null },
       ]),
-      '自动匹配每位成员的主工位基地，上课中时段自动免登',
+      '自动匹配每位成员的主工位基地，上课中时段自动免签',
       now,
       now,
     );
@@ -192,7 +192,7 @@ function ensureDefaultData(db, { mode, seedDemo }) {
     ) VALUES (?, ?, ?, ?, ?, ?, 'active', 'ok', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `);
 
-  insertUser.run('demo-admin', 'ou_demo_admin', '张老师（演示）', 'T202001', '教师组 / 管理员', '教授 / 博导', 'teacher', null, '', '大数据智能课题组', 'default-group', 'org_admin', 1, '课题组负责人免登', now, now);
+  insertUser.run('demo-admin', 'ou_demo_admin', '张老师（演示）', 'T202001', '教师组 / 管理员', '教授 / 博导', 'teacher', null, '', '大数据智能课题组', 'default-group', 'org_admin', 1, '课题组负责人免签', now, now);
   insertUser.run('demo-lead', 'ou_demo_lead', '郭子航（演示）', 'D202201', '博士研究生', '博士生组长', 'phd', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'group_admin', 0, '', now, now);
   insertUser.run('demo-stu1', 'ou_demo_stu1', '赵普（演示）', 'M202302', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
   insertUser.run('demo-stu2', 'ou_demo_stu2', '刘苏仪（演示）', 'M202405', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);

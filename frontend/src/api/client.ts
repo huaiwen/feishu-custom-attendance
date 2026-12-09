@@ -161,7 +161,7 @@ export interface GeoFix {
 
 export async function acquirePosition(mode: 'feishu' | 'demo'): Promise<GeoFix> {
   if (mode === 'feishu') {
-    if (!isFeishuClient()) throw new Error('请在手机飞书工作台中打开应用进行 GPS 上线/下线');
+    if (!isFeishuClient()) throw new Error('请在手机飞书工作台中打开应用进行 GPS 签到/签退');
     await prepareFeishuJsapi();
     return new Promise<GeoFix>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('飞书定位超时，请靠近窗边或开启高精度定位重试')), 20_000);

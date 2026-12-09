@@ -43,7 +43,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       setUsers(uRes.users);
       if (!mUserId && uRes.users.length > 0) setMUserId(uRes.users[0].id);
     } catch (e: any) {
-      onToast(e.message || '加载补登记录失败', 'error');
+      onToast(e.message || '加载补签记录失败', 'error');
     } finally {
       setLoading(false);
     }
@@ -56,7 +56,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
     setSubmitting(true);
     try {
       await api(`/api/corrections/${encodeURIComponent(reviewing.id)}/review`, { decision, reviewNote });
-      onToast(decision === 'approved' ? '已通过补登申诉，记录已更新为正常' : '已驳回该补登申诉', 'success');
+      onToast(decision === 'approved' ? '已通过补签申诉，记录已更新为正常' : '已驳回该补签申诉', 'success');
       setReviewing(null);
       setReviewNote('');
       await load();
@@ -74,7 +74,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       await api('/api/attendance/manual-correct', {
         userId: mUserId, date: mDate, segmentIndex: Number(mSeg), kind: mKind, status: mStatus, note: mNote,
       });
-      onToast('已人工修正该上下线节点并记录审计日志', 'success');
+      onToast('已人工修正该签到签退节点并记录审计日志', 'success');
       setManualOpen(false);
       setMNote('');
     } catch (e: any) {
@@ -98,7 +98,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           </div>
           {isManager && (
             <button className="ud-btn sm" style={{ marginLeft: 'auto' }} onClick={() => setManualOpen(true)}>
-              <Wrench size={13} />管理员人工补登 / 修正
+              <Wrench size={13} />管理员人工补签 / 修正
             </button>
           )}
         </div>
@@ -109,7 +109,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               <tr>
                 <th>成员</th>
                 <th>日期 / 节点</th>
-                <th>应上线基地与工位</th>
+                <th>应签到基地与工位</th>
                 <th>原状态 / 申诉原因</th>
                 <th>状态</th>
                 <th>操作</th>
@@ -119,7 +119,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               {loading ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
               ) : items.length === 0 ? (
-                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补登或异常申诉记录。成员可在「今日上线」或「上下线报告」中针对未上线/晚到节点直接发起。</td></tr>
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补签或异常申诉记录。成员可在「今日签到」或「签到报告」中针对未签到/晚到节点直接发起。</td></tr>
               ) : items.map(item => (
                 <tr key={item.id}>
                   <td>
@@ -129,7 +129,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                   <td className="tabular">
                     <div><strong>{item.date}</strong></div>
                     <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                      第 {item.segmentIndex + 1} 段 · {item.kind === 'in' ? '上线' : '下线'}（{item.requestedTime}）
+                      第 {item.segmentIndex + 1} 段 · {item.kind === 'in' ? '签到' : '签退'}（{item.requestedTime}）
                     </div>
                   </td>
                   <td>
@@ -170,8 +170,8 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       {/* Review Drawer */}
       <Drawer
         open={Boolean(reviewing)}
-        title="审核补登 / 异常申诉"
-        subtitle={reviewing ? `${reviewing.userName} · ${reviewing.date} ${reviewing.kind === 'in' ? '上线' : '下线'}` : ''}
+        title="审核补签 / 异常申诉"
+        subtitle={reviewing ? `${reviewing.userName} · ${reviewing.date} ${reviewing.kind === 'in' ? '签到' : '签退'}` : ''}
         onClose={() => setReviewing(null)}
         footer={
           <>
@@ -191,11 +191,11 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               <div><strong>原节点状态：</strong><StatusTag status={reviewing.originalStatus} /></div>
               <div><strong>申诉原因：</strong>{reviewing.reasonLabel}</div>
               <div><strong>详细说明：</strong>{reviewing.reasonDetail}</div>
-              <div><strong>申请补登时间：</strong>{reviewing.requestedTime}</div>
+              <div><strong>申请补签时间：</strong>{reviewing.requestedTime}</div>
             </div>
             <div className="ud-field">
               <label className="ud-field-label">审核备注（选填）</label>
-              <textarea className="ud-textarea" value={reviewNote} onChange={e => setReviewNote(e.target.value)} placeholder="例如：已核实在场，同意补登" />
+              <textarea className="ud-textarea" value={reviewNote} onChange={e => setReviewNote(e.target.value)} placeholder="例如：已核实在场，同意补签" />
             </div>
           </div>
         )}
@@ -204,8 +204,8 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       {/* Admin Direct Manual Fix Drawer */}
       <Drawer
         open={manualOpen}
-        title="管理员直接补登 / 修正"
-        subtitle="无需等待成员申诉，直接修正任意排班节点的上下线状态并留痕审计"
+        title="管理员直接补签 / 修正"
+        subtitle="无需等待成员申诉，直接修正任意排班节点的签到签退状态并留痕审计"
         onClose={() => setManualOpen(false)}
         footer={
           <>
@@ -239,8 +239,8 @@ export function CorrectionsPage({ boot, onToast }: Props) {
             <div className="ud-field">
               <label className="ud-field-label">节点类型</label>
               <select className="ud-select" value={mKind} onChange={e => setMKind(e.target.value as any)}>
-                <option value="in">上线</option>
-                <option value="out">下线</option>
+                <option value="in">签到</option>
+                <option value="out">签退</option>
               </select>
             </div>
             <div className="ud-field">
@@ -248,7 +248,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               <select className="ud-select" value={mStatus} onChange={e => setMStatus(e.target.value as any)}>
                 <option value="normal">正常</option>
                 <option value="late">晚到</option>
-                <option value="early">提前下线</option>
+                <option value="early">提前签退</option>
               </select>
             </div>
           </div>

@@ -102,7 +102,7 @@ export function CoursesPage({ boot, onToast }: Props) {
       const res = await api<{ courses: CourseItem[] }>(`/api/users/${encodeURIComponent(targetUserId)}/courses`, { courses }, 'PUT');
       setCourses(res.courses);
       setDirty(false);
-      onToast('课表已保存，上下线与共享工位状态已自动联动更新', 'success');
+      onToast('课表已保存，签到签退与共享工位状态已自动联动更新', 'success');
     } catch (err: any) {
       onToast(err.message || '保存失败', 'error');
     } finally {
@@ -122,7 +122,7 @@ export function CoursesPage({ boot, onToast }: Props) {
               <BookOpen size={16} color="var(--lark-blue)" />
               <strong style={{ fontSize: 14 }}>每周课表（已标 {courses.length} 节）</strong>
             </div>
-            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>点击空白格标记课程与教室，有课时段自动免登</span>
+            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>点击空白格标记课程与教室，有课时段自动免签</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginLeft: 'auto', flexWrap: 'wrap' }}>

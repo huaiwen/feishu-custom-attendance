@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "上线助手 v2.0：飞书多基地工位排班、室内GPS宽容定位上线、课表联动免登与实时工位看板",
+  "description": "签到小助手 v2.0：飞书多基地工位排班、室内GPS定位上线、课表联动免登与每日工时鸡蛋激励结算",
   "engines": {
     "node": ">=24"
   },

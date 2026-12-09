@@ -35,13 +35,13 @@ interface NavMeta {
 }
 
 const NAV_ITEMS: NavMeta[] = [
-  { key: 'checkin', label: '今日上线', mobileLabel: '上线', icon: CheckCircle2, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'checkin', label: '今日签到', mobileLabel: '签到', icon: CheckCircle2, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'courses', label: '我的课表', mobileLabel: '课表', icon: BookOpen, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'requests', label: '请假与加班', mobileLabel: '申请', icon: CalendarPlus, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'dashboard', label: '实时看板', mobileLabel: '看板', icon: LayoutDashboard, group: 'manage', roles: ['group_admin', 'org_admin'] },
   { key: 'workstations', label: '工位看板', mobileLabel: '工位', icon: Armchair, group: 'manage', roles: ['group_admin', 'org_admin'] },
-  { key: 'reports', label: '上下线报告', mobileLabel: '报告', icon: BarChart3, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
-  { key: 'corrections', label: '补登与申诉', mobileLabel: '补登', icon: ClipboardCheck, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'reports', label: '签到报告', mobileLabel: '报告', icon: BarChart3, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'corrections', label: '补签与申诉', mobileLabel: '补签', icon: ClipboardCheck, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'schedules', label: '排班管理', mobileLabel: '排班', icon: CalendarDays, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'users', label: '成员与工位', mobileLabel: '成员', icon: Users, group: 'manage', roles: ['group_admin', 'org_admin'] },
   { key: 'locations', label: '基地与工位', mobileLabel: '基地', icon: MapPin, group: 'system', roles: ['org_admin'] },
@@ -98,7 +98,7 @@ export function App() {
           setAuthError({ status: 401, message: ssoErr.message || '飞书自动免登未完成，请点击登录' });
         }
       } else {
-        setAuthError({ status: err?.status || 500, message: err?.message || '无法连接上线助手服务' });
+        setAuthError({ status: err?.status || 500, message: err?.message || '无法连接签到小助手服务' });
       }
     } finally {
       setLoading(false);
@@ -111,14 +111,14 @@ export function App() {
       const info = await api<{ date: string; node: any; record: any }>(`/api/reminders/punch?key=${encodeURIComponent(key)}`);
       if (info.record) {
         setQuickPunchState({
-          title: info.node.kind === 'in' ? '已完成上线' : '已完成下线',
+          title: info.node.kind === 'in' ? '已完成签到' : '已完成签退',
           detail: `${formatShanghaiTime(info.record.punchedAt)} · ${info.node.locationName}${info.node.workstationLabel ? ` (${info.node.workstationLabel})` : ''}`,
           loading: false,
         });
         return;
       }
       setQuickPunchState({
-        title: `正在${info.node.kind === 'in' ? '上线' : '下线'}`,
+        title: `正在${info.node.kind === 'in' ? '签到' : '签退'}`,
         detail: `${info.node.locationName}${info.node.workstationLabel ? ` · ${info.node.workstationLabel}` : ''}\n正在通过飞书获取 GPS 位置…`,
         loading: true,
       });
@@ -132,13 +132,13 @@ export function App() {
         locatedAt: new Date(fix.timestamp).toISOString(),
       });
       setQuickPunchState({
-        title: info.node.kind === 'in' ? '上线成功' : '下线成功',
+        title: info.node.kind === 'in' ? '签到成功' : '签退成功',
         detail: `${formatShanghaiTime(res.record.punched_at)} · ${res.record.location_name}\n距中心 ${res.record.distance}m，原提醒卡片将自动更新`,
         loading: false,
       });
       setTimeout(() => closeFeishuWindow(), 1200);
     } catch (err: any) {
-      setQuickPunchState({ title: '暂未完成操作', detail: err.message || '请打开今日上线页重试', loading: false, error: true });
+      setQuickPunchState({ title: '暂未完成操作', detail: err.message || '请打开今日签到页重试', loading: false, error: true });
     }
   };
 
@@ -182,7 +182,7 @@ export function App() {
   if (loading && !boot) {
     return (
       <div style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', color: 'var(--ink-secondary)' }}>
-        正在连接飞书上线助手…
+        正在连接飞书签到小助手…
       </div>
     );
   }
@@ -195,7 +195,7 @@ export function App() {
             <div className="lark-brand-icon" style={{ width: 48, height: 48, margin: '0 auto', borderRadius: 12 }}>
               <CheckCircle2 size={26} />
             </div>
-            <h1 style={{ fontSize: 18 }}>登录上线助手</h1>
+            <h1 style={{ fontSize: 18 }}>登录签到小助手</h1>
             <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>{authError?.message || '请使用飞书企业身份进入'}</p>
             {authError?.status === 401 || authError?.status === 403 ? (
               <a className="ud-btn primary lg" href={`/auth/login?view=${encodeURIComponent(location.hash.slice(1))}`}>
@@ -220,7 +220,7 @@ export function App() {
             {!quickPunchState.loading && (
               <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 6 }}>
                 <button className="ud-btn primary" onClick={() => closeFeishuWindow()}>返回飞书消息</button>
-                <button className="ud-btn" onClick={() => navigate('checkin')}>进入今日上线</button>
+                <button className="ud-btn" onClick={() => navigate('checkin')}>进入今日签到</button>
               </div>
             )}
           </div>
@@ -260,12 +260,12 @@ export function App() {
       <aside className="lark-sidebar">
         <div className="lark-brand">
           <div className="lark-brand-icon"><CheckCircle2 size={18} /></div>
-          <span>上线助手</span>
+          <span>签到小助手</span>
           {boot.mode === 'demo' && <span className="ud-tag blue" style={{ marginLeft: 'auto', fontSize: 11 }}>演示</span>}
         </div>
 
         <nav className="lark-nav">
-          <div className="lark-nav-group-title">个人上线与课表</div>
+          <div className="lark-nav-group-title">个人签到与课表</div>
           {visibleNav.filter(n => n.group === 'personal').map(item => {
             const Icon = item.icon;
             return (
@@ -347,7 +347,7 @@ export function App() {
       <div className="lark-main-wrap">
         <header className="lark-topbar">
           <div className="lark-topbar-title">
-            <h1>{currentNav?.label || '上线助手'}</h1>
+            <h1>{currentNav?.label || '签到小助手'}</h1>
             {boot.session.previewing && <span className="ud-tag amber">只读预览：{roleText}</span>}
           </div>
           <div className="lark-topbar-right">

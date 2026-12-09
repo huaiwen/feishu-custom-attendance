@@ -222,9 +222,9 @@ export function FloorplanBoard({
           <span className="fp-desk-pill">
             {desk.status === 'online' && <><CheckCircle2 size={11} />在线</>}
             {desk.status === 'late' && <><Clock size={11} />晚到</>}
-            {desk.status === 'missing' && <><AlertTriangle size={11} />未上线</>}
+            {desk.status === 'missing' && <><AlertTriangle size={11} />未签到</>}
             {desk.status === 'conflict' && <><AlertTriangle size={11} />冲突</>}
-            {desk.status === 'expected' && '待上线'}
+            {desk.status === 'expected' && '待签到'}
             {desk.status === 'available_temp' && '临时空闲'}
             {desk.status === 'available' && (desk.seatType === 'flexible' ? '临时空闲' : '空闲')}
           </span>
@@ -285,7 +285,7 @@ export function FloorplanBoard({
             <LayoutGrid size={18} color="var(--lark-blue)" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>{board.locationName} · 尚未配置房间工位排布图</div>
-              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>摆放工位与「窗户 / 办公室」等地标块后，即可按真实房间位置实时上色查看在线与未上线状态。</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>摆放工位与「窗户 / 办公室」等地标块后，即可按真实房间位置实时上色查看在线与未签到状态。</div>
             </div>
           </div>
           {editable && (
@@ -351,7 +351,7 @@ export function FloorplanBoard({
             <>
               <div className="fp-legend">
                 <span className="fp-legend-item"><i className="fp-dot online" />在线 {board.summary.online}</span>
-                <span className="fp-legend-item"><i className="fp-dot missing" />未上线 {board.summary.missing}</span>
+                <span className="fp-legend-item"><i className="fp-dot missing" />未签到 {board.summary.missing}</span>
                 <span className="fp-legend-item"><i className="fp-dot conflict" />冲突 {board.summary.conflict}</span>
                 <span className="fp-legend-item"><i className="fp-dot temp" />空闲 {board.summary.available}</span>
               </div>

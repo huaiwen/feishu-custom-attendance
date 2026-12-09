@@ -200,10 +200,10 @@ export function UsersPage({ boot, onToast }: Props) {
   };
 
   const handleRemoveUser = async (u: UserProfile) => {
-    if (!confirm(`确定将「${u.name}」移出名单吗？历史上下线记录会保留。`)) return;
+    if (!confirm(`确定将「${u.name}」移出名单吗？历史签到签退记录会保留。`)) return;
     try {
       await api(`/api/users/${encodeURIComponent(u.id)}`, {}, 'DELETE');
-      onToast('已移出上线名单', 'success');
+      onToast('已移出签到名单', 'success');
       await loadAll();
     } catch (e: any) {
       onToast(e.message, 'error');
@@ -435,7 +435,7 @@ export function UsersPage({ boot, onToast }: Props) {
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
-                        {u.exemptAttendance && <span className="ud-tag purple">免登</span>}
+                        {u.exemptAttendance && <span className="ud-tag purple">免签</span>}
                         {u.appReachable === 'out_of_scope' && (
                           <span className="ud-tag red" title="请在飞书开放平台将该成员加入应用可用范围">飞书不可达(230013)</span>
                         )}
@@ -480,7 +480,7 @@ export function UsersPage({ boot, onToast }: Props) {
                   <th>分组名称</th>
                   <th>成员人数</th>
                   <th>分组负责人</th>
-                  <th>上课中自动免登策略</th>
+                  <th>上课中自动免签策略</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -495,7 +495,7 @@ export function UsersPage({ boot, onToast }: Props) {
                     <td>{g.admins.map((a: any) => a.name).join('、') || '组织管理员'}</td>
                     <td>
                       <span className="ud-tag teal">
-                        {g.classExemptMode === 'any_overlap' ? '上课中自动免登' : g.classExemptMode === 'full_overlap' ? '半天两节都有课才免登' : '仅作工位释放参考'}
+                        {g.classExemptMode === 'any_overlap' ? '上课中自动免签' : g.classExemptMode === 'full_overlap' ? '半天两节都有课才免签' : '仅作工位释放参考'}
                       </span>
                     </td>
                     <td>
@@ -609,9 +609,9 @@ export function UsersPage({ boot, onToast }: Props) {
               </div>
             )}
 
-            {isOrgAdmin && form.role !== 'org_admin' && locations.length > 0 && (
+            {isOrgAdmin && form.role === 'group_admin' && locations.length > 0 && (
               <div className="ud-field">
-                <label className="ud-field-label">负责管理的基地（基地管理员，可叠加在组长或普通成员上）</label>
+                <label className="ud-field-label">负责管理的基地（基地管理员，在小组管理员基础上授权）</label>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   {locations.map(l => (
                     <label key={l.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px', border: '1px solid var(--border-card)', borderRadius: 6, fontSize: 12 }}>
@@ -636,13 +636,13 @@ export function UsersPage({ boot, onToast }: Props) {
             <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', marginBottom: 14 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500, cursor: 'pointer' }}>
                 <input type="checkbox" checked={form.exemptAttendance} onChange={e => setForm({ ...form, exemptAttendance: e.target.checked })} />
-                <span>设置为免登（不计未上线、不发上线提醒）</span>
+                <span>设置为免签（不计未签到、不发签到提醒）</span>
               </label>
               {form.exemptAttendance && (
                 <input
                   className="ud-input"
                   style={{ marginTop: 8 }}
-                  placeholder="免登原因（如：课题组负责人 / 长期外派）"
+                  placeholder="免签原因（如：课题组负责人 / 长期外派）"
                   value={form.exemptReason}
                   onChange={e => setForm({ ...form, exemptReason: e.target.value })}
                 />
@@ -663,7 +663,7 @@ export function UsersPage({ boot, onToast }: Props) {
               </div>
               {wsDraft.length === 0 ? (
                 <div style={{ padding: 12, borderRadius: 6, border: '1px dashed var(--border-card)', fontSize: 12, color: 'var(--ink-secondary)', textAlign: 'center' }}>
-                  暂未绑定工位。点击右上角添加一个，即可在排班和上下线报告中清晰展示基地与工位。
+                  暂未绑定工位。点击右上角添加一个，即可在排班和签到报告中清晰展示基地与工位。
                 </div>
               ) : (
                 <div style={{ display: 'grid', gap: 8 }}>
@@ -726,7 +726,7 @@ export function UsersPage({ boot, onToast }: Props) {
                           checked={item.isPrimary}
                           onChange={() => setWsDraft(wsDraft.map((w, i) => ({ ...w, isPrimary: i === idx })))}
                         />
-                        设为主工位（排班「跟随主工位」时默认以此基地上下线）
+                        设为主工位（排班「跟随主工位」时默认以此基地签到签退）
                       </label>
                     </div>
                   ))}
@@ -799,11 +799,11 @@ export function UsersPage({ boot, onToast }: Props) {
             <input className="ud-input" value={gDesc} onChange={e => setGDesc(e.target.value)} placeholder="简短描述适用成员范围" />
           </div>
           <div className="ud-field">
-            <label className="ud-field-label">学生上课中自动免登策略</label>
+            <label className="ud-field-label">学生上课中自动免签策略</label>
             <select className="ud-select" value={gClassMode} onChange={e => setGClassMode(e.target.value)}>
-              <option value="any_overlap">有课即标为「上课中」自动免登（推荐）</option>
-              <option value="full_overlap">半天两节大课都有课才免登</option>
-              <option value="none">课表仅用于共享工位释放，不免登</option>
+              <option value="any_overlap">有课即标为「上课中」自动免签（推荐）</option>
+              <option value="full_overlap">半天两节大课都有课才免签</option>
+              <option value="none">课表仅用于共享工位释放，不免签</option>
             </select>
           </div>
           <div className="ud-field">

@@ -33,13 +33,13 @@ function loadAttendance() {
                 leadGroup: day.leadership?.groupName || '',
                 leadRole: day.leadership?.groupCount > 1 ? '分组负责人 · 共 ' + day.leadership.groupCount + ' 组' : '分组负责人',
                 punches: (day.punches || day.remaining).slice(0, 2).map(p => ({
-                  label: p.time + ' ' + (p.kind === 'in' ? '上线' : '下线') + ' · ' + p.locationName,
-                  status: p.done ? '已完成' : p.expired ? '未上线' : '待上线'
+                  label: p.time + ' ' + (p.kind === 'in' ? '签到' : '签退') + ' · ' + p.locationName,
+                  status: p.done ? '已完成' : p.expired ? '未签到' : '待签到'
                 })),
                 canPunch: Boolean(next),
-                next: next ? next.time + ' ' + (next.kind === 'in' ? '上线' : '下线') + ' · ' + next.locationName
-                  : day.remaining.length ? '有未上线节点，请查看记录' : day.total ? '今日上下线已全部完成' : '今日暂无排班',
-                places: sites.length ? '待处理基地：' + sites.join('、') : day.total ? '辛苦了，今日上下线已全部记录' : '安排好班次后会在这里显示' });
+                next: next ? next.time + ' ' + (next.kind === 'in' ? '签到' : '签退') + ' · ' + next.locationName
+                  : day.remaining.length ? '有未签到节点，请查看记录' : day.total ? '今日签到签退已全部完成' : '今日暂无排班',
+                places: sites.length ? '待处理基地：' + sites.join('、') : day.total ? '辛苦了，今日签到签退已全部记录' : '安排好班次后会在这里显示' });
             },
             fail: (error = {}) => {
               // Never display request URLs or credentials in SDK diagnostics.
@@ -78,12 +78,12 @@ Block({
     refresh: loadAttendance,
     openRecords() {
       tt.openSchema({ schema: 'https://applink.feishu.cn/client/web_app/open?appId=' + encodeURIComponent(appId) + '&lk_target_url=' + encodeURIComponent(baseUrl + '/#records'), external: false,
-        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开上线助手' }) });
+        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开签到小助手' }) });
     },
     openAttendance() {
       const target = baseUrl + (this.data.canPunch ? '/#checkin' : '/#records');
       tt.openSchema({ schema: 'https://applink.feishu.cn/client/web_app/open?appId=' + encodeURIComponent(appId) + '&lk_target_url=' + encodeURIComponent(target), external: false,
-        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开上线助手' }) });
+        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开签到小助手' }) });
     }
   }
 });

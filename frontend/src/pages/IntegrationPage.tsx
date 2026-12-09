@@ -93,7 +93,7 @@ export function IntegrationPage({ boot, onToast }: Props) {
             <form onSubmit={handleSavePrefs} style={{ display: 'grid', gap: 14, maxWidth: 560 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
                 <input type="checkbox" checked={prefs.checkinEnabled} onChange={e => setPrefs({ ...prefs, checkinEnabled: e.target.checked })} />
-                <span>上线 / 下线前发送飞书互动卡片提醒（已请假 / 上课中 / 已上线自动跳过）</span>
+                <span>签到 / 签退前发送飞书互动卡片提醒（已请假 / 上课中 / 已签到自动跳过）</span>
               </label>
 
               <div className="ud-field" style={{ marginBottom: 0 }}>
@@ -112,7 +112,7 @@ export function IntegrationPage({ boot, onToast }: Props) {
                   </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)' }}>
                     <input type="checkbox" checked={prefs.adminDigestOnlyAnomalies} onChange={e => setPrefs({ ...prefs, adminDigestOnlyAnomalies: e.target.checked })} />
-                    <span>全员无未上线 / 晚到异常时保持静默，不发送打扰消息</span>
+                    <span>全员无未签到 / 晚到异常时保持静默，不发送打扰消息</span>
                   </label>
                   <div>
                     <div className="ud-field-label" style={{ marginBottom: 4 }}>每日汇总推送时间（逗号分隔，如 10:00,15:00,19:00）</div>

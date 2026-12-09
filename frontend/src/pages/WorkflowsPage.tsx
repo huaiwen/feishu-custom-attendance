@@ -77,7 +77,7 @@ export function WorkflowsPage({ boot, onToast }: Props) {
       {/* Feishu Approval Launch Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14, marginBottom: 18 }}>
         {[
-          { kind: 'leave', title: '请假申请', desc: '审批通过后对应时段自动免登，可加入个人日程。', btn: '发起请假' },
+          { kind: 'leave', title: '请假申请', desc: '审批通过后对应时段自动免签，可加入个人日程。', btn: '发起请假' },
           { kind: 'overtime', title: '加班申请', desc: '审批通过后到场确认即可记录并加入日程。', btn: '发起加班' },
         ].map(card => (
           <div key={card.kind} className="ud-card">

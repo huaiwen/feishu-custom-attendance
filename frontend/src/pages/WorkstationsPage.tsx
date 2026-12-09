@@ -109,12 +109,12 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
           <div className="ud-kpi">
             <div className="ud-kpi-label">当前在线</div>
             <div className="ud-kpi-value green">{board.summary.online}</div>
-            <div className="ud-kpi-sub">已上线在岗成员</div>
+            <div className="ud-kpi-sub">已签到在岗成员</div>
           </div>
           <div className="ud-kpi">
-            <div className="ud-kpi-label">未上线</div>
+            <div className="ud-kpi-label">未签到</div>
             <div className={`ud-kpi-value ${board.summary.missing > 0 ? 'red' : ''}`}>{board.summary.missing}</div>
-            <div className="ud-kpi-sub">已过上线时间未到岗</div>
+            <div className="ud-kpi-sub">已过签到时间未到岗</div>
           </div>
           <div className="ud-kpi">
             <div className="ud-kpi-label">当前空闲</div>

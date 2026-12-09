@@ -35,6 +35,34 @@ interface TodayPayload {
     segments: any[];
   };
   nodes: AttendanceNode[];
+  eggSummary?: {
+    unitRmb: number;
+    today: {
+      hours: number;
+      ongoingHours: number;
+      eggSixths: number;
+      tier: 'full' | 'two_thirds' | 'half' | 'none';
+      eggLabel: string;
+      eggDecimal: number;
+      rewardRmb: number;
+      punchedCount: number;
+      totalNodes: number;
+    };
+    month: {
+      month: string;
+      from: string;
+      to: string;
+      totalHours: number;
+      eggSixths: number;
+      eggLabel: string;
+      eggDecimal: number;
+      rewardRmb: number;
+      fullDays: number;
+      sixHourDays: number;
+      fourHourDays: number;
+      qualifiedDays: number;
+    };
+  };
 }
 
 export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
@@ -60,7 +88,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       const res = await api<TodayPayload>('/api/checkin/today');
       setData(res);
     } catch (e: any) {
-      setError(e.message || '读取今日上下线状态失败');
+      setError(e.message || '读取今日签到签退状态失败');
     } finally {
       setLoading(false);
     }
@@ -104,14 +132,14 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     const [sh, sm] = activeNode.scheduledTime.split(':').map(Number);
     const schedMin = (sh || 0) * 60 + (sm || 0);
     if (activeNode.kind === 'in' && currentMinutes > schedMin) return '晚到';
-    if (activeNode.kind === 'out' && currentMinutes < schedMin) return '提前下线';
+    if (activeNode.kind === 'out' && currentMinutes < schedMin) return '提前签退';
     return null;
   }, [activeNode, currentMinutes]);
 
   const handlePunch = async () => {
     if (!activeNode || punching) return;
     if (boot.session.previewing) {
-      onToast('角色预览仅供查看，无法提交上线/下线', 'error');
+      onToast('角色预览仅供查看，无法提交签到/签退', 'error');
       return;
     }
     setPunching(true);
@@ -130,8 +158,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         locatedAt: new Date(fix.timestamp).toISOString(),
       });
       const rec = res.record;
-      const statusText = rec.status === 'normal' ? '正常' : rec.status === 'late' ? '晚到' : '提前下线';
-      onToast(`${activeNode.kind === 'in' ? '上线' : '下线'}成功（${statusText} · 距中心 ${rec.distance}m）`, 'success');
+      const statusText = rec.status === 'normal' ? '正常' : rec.status === 'late' ? '晚到' : '提前签退';
+      onToast(`${activeNode.kind === 'in' ? '签到' : '签退'}成功（${statusText} · 距中心 ${rec.distance}m）`, 'success');
       setSelectedNodeKey('');
       await load();
     } catch (e: any) {
@@ -145,7 +173,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   const handleDemoQuickPunch = async () => {
     if (!activeNode || punching || boot.mode !== 'demo') return;
     setPunching(true);
-    setPunchPhase('正在使用演示基地坐标模拟上线/下线…');
+    setPunchPhase('正在使用演示基地坐标模拟签到/签退…');
     try {
       const locs = await api<{ locations: any[] }>('/api/locations');
       const loc = locs.locations.find(l => l.id === activeNode.locationId);
@@ -160,7 +188,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         coordinateSystem: loc.coordinateSystem || 'gcj02',
         locatedAt: new Date().toISOString(),
       });
-      onToast(`演示${activeNode.kind === 'in' ? '上线' : '下线'}成功`, 'success');
+      onToast(`演示${activeNode.kind === 'in' ? '签到' : '签退'}成功`, 'success');
       setSelectedNodeKey('');
       await load();
     } catch (e: any) {
@@ -191,7 +219,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         reasonDetail,
         requestedTime,
       });
-      onToast('补登申诉已提交，等待组长或管理员审核', 'success');
+      onToast('补签申诉已提交，等待组长或管理员审核', 'success');
       setAppealNode(null);
       await load();
     } catch (err: any) {
@@ -202,7 +230,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   };
 
   if (loading) {
-    return <div className="checkin-wrap"><div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>正在加载今日上下线状态…</div></div></div>;
+    return <div className="checkin-wrap"><div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>正在加载今日签到签退状态…</div></div></div>;
   }
 
   if (error || !data) {
@@ -211,7 +239,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         <div className="ud-banner danger">
           <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
-            <div style={{ fontWeight: 600 }}>暂时无法读取今日上下线状态</div>
+            <div style={{ fontWeight: 600 }}>暂时无法读取今日签到签退状态</div>
             <div style={{ marginTop: 4 }}>{error}</div>
             <button className="ud-btn sm" style={{ marginTop: 10 }} onClick={load}>重试</button>
           </div>
@@ -238,7 +266,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <strong style={{ fontSize: 15 }}>{data.user.name}</strong>
               {data.user.employeeNo && <span className="ud-tag gray">{data.user.employeeNo}</span>}
-              {data.user.exemptAttendance && <span className="ud-tag purple">免登</span>}
+              {data.user.exemptAttendance && <span className="ud-tag purple">免签</span>}
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
               {data.today} 周{weekdayCn} · {primaryWs ? `${primaryWs.locationShortName} ${primaryWs.label}` : '暂未绑定主工位'}
@@ -271,17 +299,17 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                   <span style={{ fontSize: 12, fontWeight: 600 }} className="tabular">
-                    {node.kind === 'in' ? '上线' : '下线'} {node.scheduledTime}
+                    {node.kind === 'in' ? '签到' : '签退'} {node.scheduledTime}
                   </span>
-                  <StatusTag status={node.status} text={node.status === 'pending' ? (node.kind === 'in' ? '待上线' : '待下线') : undefined} />
+                  <StatusTag status={node.status} text={node.status === 'pending' ? (node.kind === 'in' ? '待签到' : '待签退') : undefined} />
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--ink-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
                   {node.record
-                    ? `${formatShanghaiTime(node.record.punchedAt)} ${node.kind === 'in' ? '已上线' : '已下线'}`
+                    ? `${formatShanghaiTime(node.record.punchedAt)} ${node.kind === 'in' ? '已签到' : '已签退'}`
                     : node.status === 'in_class'
                       ? `上课中·${node.courses[0]?.courseName || ''}`
                       : node.status === 'on_leave'
-                        ? '已请假免登'
+                        ? '已请假免签'
                         : node.locationShortName}
                 </div>
               </button>
@@ -298,13 +326,13 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               <div className="punch-circle-halo done" />
               <div className="punch-circle-btn done" style={{ cursor: 'default' }}>
                 <ShieldCheck size={36} />
-                <span className="punch-circle-label">免登</span>
+                <span className="punch-circle-label">免签</span>
               </div>
             </div>
             <div>
-              <div style={{ fontWeight: 600, fontSize: 15 }}>已开启免登</div>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>已开启免签</div>
               <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginTop: 4 }}>
-                {data.user.exemptReason || '组织管理员已为你配置免登权限，无需日常上下线。'}
+                {data.user.exemptReason || '组织管理员已为你配置免签权限，无需日常签到签退。'}
               </p>
             </div>
           </>
@@ -335,7 +363,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               </div>
             </div>
             <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-              今日所有上线/下线节点均已完成，辛苦了！
+              今日所有签到/签退节点均已完成，辛苦了！
             </div>
           </>
         ) : activeNode ? (
@@ -351,7 +379,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 {activeNode.record ? (
                   <>
                     <CheckCircle2 size={34} />
-                    <span className="punch-circle-label">{activeNode.kind === 'in' ? '已上线' : '已下线'}</span>
+                    <span className="punch-circle-label">{activeNode.kind === 'in' ? '已签到' : '已签退'}</span>
                     <span className="punch-circle-clock">{formatShanghaiTime(activeNode.record.punchedAt)}</span>
                   </>
                 ) : activeNode.status === 'in_class' ? (
@@ -364,18 +392,18 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   <>
                     <CheckCircle2 size={32} />
                     <span className="punch-circle-label">已请假</span>
-                    <span className="punch-circle-clock">自动免登</span>
+                    <span className="punch-circle-clock">自动免签</span>
                   </>
                 ) : activeNode.status === 'missing' ? (
                   <>
                     <Clock size={32} />
-                    <span className="punch-circle-label">未上线</span>
+                    <span className="punch-circle-label">未签到</span>
                     <span className="punch-circle-clock">{activeNode.scheduledTime}</span>
                   </>
                 ) : (
                   <>
-                    <span className="punch-circle-label">
-                      {punching ? '定位中…' : activeNode.kind === 'in' ? '立即上线' : '立即下线'}
+                    <span className="punch-circle-label" style={{ fontSize: 19 }}>
+                      {punching ? '定位中…' : activeNode.kind === 'in' ? '签到领鸡蛋' : '签退攒时长'}
                     </span>
                     <span className="punch-circle-clock">{liveClock}</span>
                     {willBeAbnormal && !punching && (
@@ -406,16 +434,16 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               {activeNode.status === 'in_class' ? (
                 <>已标记课程：{activeNode.courses.map(c => `${c.courseName}（${c.start}-${c.end}${c.classroom ? ` · ${c.classroom}` : ''}）`).join('；')}</>
               ) : activeNode.status === 'on_leave' ? (
-                <>已请假，本时段免登。</>
+                <>已请假，本时段免签。</>
               ) : activeNode.record ? (
                 <>
                   状态：<StatusTag status={activeNode.record.status} />
                   {activeNode.record.distance !== null && <> · 距基地 {activeNode.record.distance} 米</>}
                 </>
               ) : activeNode.notOpenYet ? (
-                <>暂未到时间（上线可提前 1 小时，下线在本时段开始后开放）。</>
+                <>暂未到时间（签到可提前 1 小时，签退在本时段开始后开放）。</>
               ) : activeNode.status === 'missing' ? (
-                <>该时段已结束，如有特殊情况可直接发起补登。</>
+                <>该时段已结束，如有特殊情况可直接发起补签。</>
               ) : (
                 <>本时段 {activeNode.scheduledStart}–{activeNode.scheduledEnd}</>
               )}
@@ -425,23 +453,96 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
               {boot.mode === 'demo' && canTapCircle && (
                 <button type="button" className="ud-btn sm" onClick={handleDemoQuickPunch} disabled={punching}>
-                  <Sparkles size={13} />演示环境一键{activeNode.kind === 'in' ? '上线' : '下线'}
+                  <Sparkles size={13} />演示环境一键{activeNode.kind === 'in' ? '签到' : '签退'}
                 </button>
               )}
               {['missing', 'late', 'early'].includes(activeNode.status) && !activeNode.correction && (
                 <button type="button" className="ud-btn sm primary" onClick={() => openAppeal(activeNode)}>
-                  申请补登 / 异常申诉
+                  申请补签 / 异常申诉
                 </button>
               )}
               {activeNode.correction && (
                 <span className="ud-tag blue">
-                  补登申诉：{activeNode.correction.status === 'pending' ? '审核中' : activeNode.correction.status === 'approved' ? '已通过' : '已驳回'}
+                  补签申诉：{activeNode.correction.status === 'pending' ? '审核中' : activeNode.correction.status === 'approved' ? '已通过' : '已驳回'}
                 </span>
               )}
             </div>
           </>
         ) : null}
       </div>
+
+      {/* Monthly Egg Ledger Card */}
+      {data.eggSummary && !data.user.exemptAttendance && (
+        <div className="ud-card" style={{ marginBottom: 14 }}>
+          <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14 }}>
+                <span aria-hidden="true">🥚</span>
+                <span>本月鸡蛋账本（{data.eggSummary.month.month}）</span>
+              </div>
+              <span className="ud-tag amber">¥{data.eggSummary.unitRmb} / 颗</span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-sidebar)' }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>本月累计鸡蛋</div>
+                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: 'var(--amber-ink)', marginTop: 2 }}>
+                  {data.eggSummary.month.eggLabel} <span style={{ fontSize: 13, fontWeight: 500 }}>颗</span>
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-sidebar)' }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>折合兑换金额</div>
+                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: 'var(--green-ink)', marginTop: 2 }}>
+                  ¥{data.eggSummary.month.rewardRmb.toFixed(data.eggSummary.month.rewardRmb % 1 === 0 ? 0 : 2)}
+                </div>
+              </div>
+            </div>
+
+            {/* Today's 8h Progress Bar */}
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                <span style={{ color: 'var(--ink-secondary)' }}>
+                  今日已累计 <strong className="tabular" style={{ color: 'var(--ink-primary)' }}>{data.eggSummary.today.hours}h</strong>
+                  {data.eggSummary.today.ongoingHours > 0 && (
+                    <span style={{ color: 'var(--lark-blue)' }}>（进行中 +{data.eggSummary.today.ongoingHours}h）</span>
+                  )}
+                </span>
+                <span className="tabular" style={{ fontWeight: 600, color: data.eggSummary.today.eggSixths > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
+                  {data.eggSummary.today.eggSixths > 0
+                    ? `今日已得 ${data.eggSummary.today.eggLabel} 颗（¥${data.eggSummary.today.rewardRmb}）`
+                    : '满 4h 得 ½ 颗'}
+                </span>
+              </div>
+              <div style={{ position: 'relative', height: 8, borderRadius: 99, background: 'var(--border-subtle)', overflow: 'hidden' }}>
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.min(100, (data.eggSummary.today.hours / 8) * 100)}%`,
+                    background: data.eggSummary.today.hours >= 8 ? 'var(--green)' : data.eggSummary.today.hours >= 4 ? 'var(--amber)' : 'var(--lark-blue)',
+                    borderRadius: 99,
+                    transition: 'width 0.3s ease',
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 4 }} className="tabular">
+                <span>0h</span>
+                <span style={{ color: data.eggSummary.today.hours >= 4 ? 'var(--amber-ink)' : undefined }}>4h · ½颗</span>
+                <span style={{ color: data.eggSummary.today.hours >= 6 ? 'var(--amber-ink)' : undefined }}>6h · ⅔颗</span>
+                <span style={{ color: data.eggSummary.today.hours >= 8 ? 'var(--green-ink)' : undefined }}>8h · 1颗</span>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
+              <span className="ud-tag green">满8h(1颗) ×{data.eggSummary.month.fullDays}</span>
+              <span className="ud-tag amber">满6h(⅔颗) ×{data.eggSummary.month.sixHourDays}</span>
+              <span className="ud-tag blue">满4h(½颗) ×{data.eggSummary.month.fourHourDays}</span>
+              <span style={{ marginLeft: 'auto', color: 'var(--ink-secondary)' }} className="tabular">
+                本月共 {data.eggSummary.month.totalHours}h
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Quick Utility Shortcuts */}
       <div style={{ display: 'grid', gridTemplateColumns: boot.session.role !== 'user' ? '1fr 1fr' : '1fr', gap: 10 }}>
@@ -473,7 +574,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>我的课表标记</div>
-            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>标记上课中自动免登</div>
+            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>标记上课中自动免签</div>
           </div>
         </button>
       </div>
@@ -481,8 +582,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       {/* Appeal Drawer */}
       <Drawer
         open={Boolean(appealNode)}
-        title="申请补登 / 异常申诉"
-        subtitle={appealNode ? `${appealNode.date} · ${appealNode.scheduledTime} ${appealNode.kind === 'in' ? '上线' : '下线'} · ${appealNode.locationName}` : ''}
+        title="申请补签 / 异常申诉"
+        subtitle={appealNode ? `${appealNode.date} · ${appealNode.scheduledTime} ${appealNode.kind === 'in' ? '签到' : '签退'} · ${appealNode.locationName}` : ''}
         onClose={() => setAppealNode(null)}
         footer={
           <>

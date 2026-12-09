@@ -325,7 +325,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
                         <td>
                           <div style={{ fontWeight: 600 }}>{user.name}</div>
                           <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                            {user.exemptAttendance ? '免登' : user.departmentPath || '—'}
+                            {user.exemptAttendance ? '免签' : user.departmentPath || '—'}
                           </div>
                         </td>
                         {row.days.map((day: any) => (
@@ -342,7 +342,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
                               }}
                             >
                               {day.exempt ? (
-                                <span className="ud-tag purple">免登</span>
+                                <span className="ud-tag purple">免签</span>
                               ) : day.isRestDay ? (
                                 <span style={{ fontSize: 11, color: 'var(--ink-tertiary)', margin: 'auto' }}>
                                   {day.source === 'holiday' ? day.sourceLabel : day.source === 'override_rest' ? '单日休假' : '休息'}
@@ -472,7 +472,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
       <Drawer
         open={Boolean(overrideTarget)}
         title={overrideTarget ? `单日调班 · ${overrideTarget.user.name}` : ''}
-        subtitle={overrideTarget ? `${overrideTarget.date}（仅影响当天，不改动周期规则与已有上下线记录）` : ''}
+        subtitle={overrideTarget ? `${overrideTarget.date}（仅影响当天，不改动周期规则与已有签到签退记录）` : ''}
         onClose={() => setOverrideTarget(null)}
         footer={
           <>
@@ -495,7 +495,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
           </div>
           {!ovRest && (
             <div className="ud-field">
-              <label className="ud-field-label">当天上线/下线时段与基地</label>
+              <label className="ud-field-label">当天签到/签退时段与基地</label>
               {renderSegmentEditor(ovSegs, setOvSegs)}
             </div>
           )}
@@ -563,7 +563,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
             </div>
           </div>
           <div className="ud-field">
-            <label className="ud-field-label">每日上线/下线时段与地点</label>
+            <label className="ud-field-label">每日签到/签退时段与地点</label>
             {renderSegmentEditor(rSegs, setRSegs)}
           </div>
         </form>

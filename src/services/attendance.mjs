@@ -4,6 +4,139 @@ import { assert, assertObject, cleanText } from './errors.mjs';
 import { clockParts, timeToMinutes, validDate, enumerateDates, evaluateLocation } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
 
+export const EGG_UNIT_RMB = 50;
+
+const SIXTH_FRACTIONS = ['', '⅙', '⅓', '½', '⅔', '⅚'];
+
+export function formatEggFraction(sixths) {
+  const n = Math.max(0, Math.round(Number(sixths) || 0));
+  if (n === 0) return '0';
+  const whole = Math.floor(n / 6);
+  const rem = n % 6;
+  if (rem === 0) return String(whole);
+  return whole > 0 ? `${whole}${SIXTH_FRACTIONS[rem]}` : SIXTH_FRACTIONS[rem];
+}
+
+export function eggSixthsToRmb(sixths) {
+  const n = Math.max(0, Math.round(Number(sixths) || 0));
+  return Math.round(((n * EGG_UNIT_RMB) / 6) * 100) / 100;
+}
+
+export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {}) {
+  const bySeg = new Map();
+  let punchedCount = 0;
+  for (const n of dayNodes || []) {
+    if (n.record?.punchedAt) punchedCount++;
+    if (!bySeg.has(n.segmentIndex)) bySeg.set(n.segmentIndex, { inNode: null, outNode: null });
+    const entry = bySeg.get(n.segmentIndex);
+    if (n.kind === 'in') entry.inNode = n;
+    else if (n.kind === 'out') entry.outNode = n;
+  }
+
+  const todayStr = clockParts(now).date;
+  const nowMs = now.getTime();
+  let completedMs = 0;
+  let ongoingMs = 0;
+  let pairedSegments = 0;
+
+  for (const { inNode, outNode } of bySeg.values()) {
+    const inAt = inNode?.record?.punchedAt ? new Date(inNode.record.punchedAt).getTime() : NaN;
+    const outAt = outNode?.record?.punchedAt ? new Date(outNode.record.punchedAt).getTime() : NaN;
+    if (Number.isFinite(inAt) && Number.isFinite(outAt) && outAt > inAt) {
+      completedMs += (outAt - inAt);
+      pairedSegments++;
+    } else if (Number.isFinite(inAt) && !Number.isFinite(outAt) && date && date === todayStr && nowMs > inAt) {
+      ongoingMs += Math.min(nowMs - inAt, 12 * 3_600_000);
+    }
+  }
+
+  const HOUR_MS = 3_600_000;
+  let eggSixths = 0;
+  let tier = 'none';
+  if (completedMs >= 8 * HOUR_MS) {
+    eggSixths = 6;
+    tier = 'full';
+  } else if (completedMs >= 6 * HOUR_MS) {
+    eggSixths = 4;
+    tier = 'two_thirds';
+  } else if (completedMs >= 4 * HOUR_MS) {
+    eggSixths = 3;
+    tier = 'half';
+  }
+
+  return {
+    date,
+    hours: Math.round((completedMs / HOUR_MS) * 100) / 100,
+    ongoingHours: Math.round((ongoingMs / HOUR_MS) * 100) / 100,
+    eggSixths,
+    tier,
+    eggLabel: formatEggFraction(eggSixths),
+    eggDecimal: Math.round((eggSixths / 6) * 100) / 100,
+    rewardRmb: eggSixthsToRmb(eggSixths),
+    punchedCount,
+    totalNodes: (dayNodes || []).length,
+    pairedSegments,
+  };
+}
+
+export function buildUserEggSummary(db, user, now = new Date()) {
+  const today = clockParts(now).date;
+  const from = `${today.slice(0, 7)}-01`;
+  const dates = enumerateDates(from, today);
+  const ctx = loadScheduleContext(db, [user.id], from, today);
+  const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, today);
+
+  let totalHours = 0;
+  let totalSixths = 0;
+  let fullDays = 0;
+  let sixHourDays = 0;
+  let fourHourDays = 0;
+  let todayStats = computeDayEggStats([], { date: today, now });
+  const daily = [];
+
+  for (const date of dates) {
+    const daySchedule = resolveUserDaySchedule(user, date, ctx);
+    const dayNodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
+    const stats = computeDayEggStats(dayNodes, { date, now });
+    if (date === today) todayStats = stats;
+    totalHours += stats.hours;
+    totalSixths += stats.eggSixths;
+    if (stats.tier === 'full') fullDays++;
+    else if (stats.tier === 'two_thirds') sixHourDays++;
+    else if (stats.tier === 'half') fourHourDays++;
+    if (stats.hours > 0 || stats.eggSixths > 0) {
+      daily.push({
+        date,
+        hours: stats.hours,
+        eggSixths: stats.eggSixths,
+        eggLabel: stats.eggLabel,
+        rewardRmb: stats.rewardRmb,
+        tier: stats.tier,
+      });
+    }
+  }
+
+  return {
+    unitRmb: EGG_UNIT_RMB,
+    today: todayStats,
+    month: {
+      month: today.slice(0, 7),
+      from,
+      to: today,
+      totalHours: Math.round(totalHours * 100) / 100,
+      eggSixths: totalSixths,
+      eggLabel: formatEggFraction(totalSixths),
+      eggDecimal: Math.round((totalSixths / 6) * 100) / 100,
+      rewardRmb: eggSixthsToRmb(totalSixths),
+      fullDays,
+      sixHourDays,
+      fourHourDays,
+      qualifiedDays: fullDays + sixHourDays + fourHourDays,
+      daily: daily.reverse(),
+    },
+  };
+}
+
 export const MEMBER_TYPE_LABELS = {
   teacher: '教师',
   phd: '博士研究生',
@@ -15,17 +148,17 @@ export const MEMBER_TYPE_LABELS = {
 export const STATUS_LABELS = {
   normal: '正常',
   late: '晚到',
-  early: '提前下线',
-  missing: '未上线',
-  pending: '待上线',
+  early: '提前签退',
+  missing: '未签到',
+  pending: '待签到',
   on_leave: '已请假',
   in_class: '上课中',
-  exempt: '免登',
+  exempt: '免签',
 };
 
 export const CORRECTION_REASONS = {
   gps_drift: '室内/现场定位漂移',
-  forgot: '忘记上线/下线',
+  forgot: '忘记签到/签退',
   official_business: '临时公务/外勤',
   device_issue: '手机或网络故障',
   other: '其他原因',
@@ -162,22 +295,22 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
   const clock = clockParts(now);
   const targetDate = date || clock.date;
   assert(validDate(targetDate), '日期无效');
-  assert(targetDate === clock.date, '只能对当天排班提交上线/下线');
-  assert(kind === 'in' || kind === 'out', '节点类型应为上线或下线');
+  assert(targetDate === clock.date, '只能对当天排班提交签到/签退');
+  assert(kind === 'in' || kind === 'out', '节点类型应为签到或签退');
   assert(Number.isInteger(segmentIndex) && segmentIndex >= 0, '排班时段无效');
 
   const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(userId);
   assert(Boolean(user) && user.feishu_status === 'active', '成员不存在或已停用', 403);
-  assert(!user.exempt_attendance, '你当前已设置为免登，无需提交上线/下线');
+  assert(!user.exempt_attendance, '你当前已设置为免签，无需提交签到/签退');
 
   const ctx = loadScheduleContext(db, [user.id], targetDate, targetDate);
   const daySchedule = resolveUserDaySchedule(user, targetDate, ctx);
-  assert(!daySchedule.isRestDay && daySchedule.segments.length > 0, '今天暂无排班，无需上线');
+  assert(!daySchedule.isRestDay && daySchedule.segments.length > 0, '今天暂无排班，无需签到');
 
   const segment = daySchedule.segments[segmentIndex];
   assert(Boolean(segment), '指定的时段不存在');
   const onLeave = kind === 'in' ? segment.inOnLeave : segment.outOnLeave;
-  assert(!onLeave, '该时段已通过请假审批，已自动免登');
+  assert(!onLeave, '该时段已通过请假审批，已自动免签');
   assert(!segment.missingLocation && segment.locationId, '尚未绑定主工位或工作基地，请联系管理员设置工位');
 
   const location = ctx.locationsById.get(segment.locationId);
@@ -189,8 +322,8 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
   assert(
     win.inWindow,
     kind === 'in'
-      ? '上线须在开始前 60 分钟至本时段结束前完成'
-      : '下线须在本时段开始至结束后 120 分钟内完成',
+      ? '签到须在开始前 60 分钟至本时段结束前完成'
+      : '签退须在本时段开始至结束后 120 分钟内完成',
   );
 
   // Strict zero-grace rule
@@ -235,7 +368,7 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
     const existing = db.prepare(`
       SELECT id FROM punch_records WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ?
     `).get(user.id, targetDate, segmentIndex, kind);
-    assert(!existing, '该时段已完成此次上下线，请勿重复提交', 409);
+    assert(!existing, '该时段已完成此次签到签退，请勿重复提交', 409);
 
     db.prepare(`
       INSERT INTO punch_records(
@@ -263,11 +396,11 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
   const segmentIndex = Number(input.segmentIndex);
   assert(Number.isInteger(segmentIndex) && segmentIndex >= 0, '时段序号无效');
   const kind = input.kind;
-  assert(kind === 'in' || kind === 'out', '节点类型应为上线或下线');
+  assert(kind === 'in' || kind === 'out', '节点类型应为签到或签退');
   const reasonType = cleanText(input.reasonType, '申诉原因', 40, true);
   assert(Object.hasOwn(CORRECTION_REASONS, reasonType), '请选择有效的申诉原因类型');
   const reasonDetail = cleanText(input.reasonDetail, '详细说明', 500, true);
-  const requestedTime = input.requestedTime ? cleanText(input.requestedTime, '补登时间', 10) : '';
+  const requestedTime = input.requestedTime ? cleanText(input.requestedTime, '补签时间', 10) : '';
   if (requestedTime) timeToMinutes(requestedTime);
 
   const ctx = loadScheduleContext(db, [user.id], date, date);
@@ -276,13 +409,13 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
   const nodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
   const node = nodes.find(n => n.segmentIndex === segmentIndex && n.kind === kind);
   assert(Boolean(node), '未找到对应的排班节点', 404);
-  assert(['missing', 'late', 'early'].includes(node.status), '只有未上线、晚到或提前下线的节点可以提交补登申诉', 409);
+  assert(['missing', 'late', 'early'].includes(node.status), '只有未签到、晚到或提前签退的节点可以提交补签申诉', 409);
 
   const dupPending = db.prepare(`
     SELECT id FROM correction_requests
     WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ? AND status = 'pending'
   `).get(user.id, date, segmentIndex, kind);
-  assert(!dupPending, '该节点已有待审核的补登申诉，请勿重复提交', 409);
+  assert(!dupPending, '该节点已有待审核的补签申诉，请勿重复提交', 409);
 
   const id = randomUUID();
   const ts = now.toISOString();
@@ -306,8 +439,8 @@ export function reviewCorrectionRequest(db, reviewer, requestId, input, now = ne
 
   return withTransaction(db, () => {
     const reqRow = db.prepare('SELECT * FROM correction_requests WHERE id = ?').get(requestId);
-    assert(Boolean(reqRow), '补登申诉不存在', 404);
-    assert(reqRow.status === 'pending', '该补登申诉已处理', 409);
+    assert(Boolean(reqRow), '补签申诉不存在', 404);
+    assert(reqRow.status === 'pending', '该补签申诉已处理', 409);
 
     const targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(reqRow.user_id);
     assert(Boolean(targetUser), '申请人不存在', 404);
@@ -332,7 +465,7 @@ export function reviewCorrectionRequest(db, reviewer, requestId, input, now = ne
         SELECT * FROM punch_records WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ?
       `).get(targetUser.id, reqRow.date, reqRow.segment_index, reqRow.kind);
 
-      const noteText = `补登通过（原：${STATUS_LABELS[reqRow.original_status] || reqRow.original_status}；${CORRECTION_REASONS[reqRow.reason_type] || reqRow.reason_type}）${reviewNote ? ` · ${reviewNote}` : ''}`;
+      const noteText = `补签通过（原：${STATUS_LABELS[reqRow.original_status] || reqRow.original_status}；${CORRECTION_REASONS[reqRow.reason_type] || reqRow.reason_type}）${reviewNote ? ` · ${reviewNote}` : ''}`;
 
       if (existing) {
         db.prepare(`
@@ -349,7 +482,7 @@ export function reviewCorrectionRequest(db, reviewer, requestId, input, now = ne
         `).run(
           randomUUID(), targetUser.id, targetUser.group_id || '', reqRow.date, reqRow.segment_index, reqRow.kind,
           scheduledStart, scheduledEnd, punchedAt,
-          reqRow.location_id || seg?.locationId || '', reqRow.location_name || seg?.locationName || '补登基地',
+          reqRow.location_id || seg?.locationId || '', reqRow.location_name || seg?.locationName || '补签基地',
           reqRow.workstation_label || seg?.workstationLabel || '',
           requestId, noteText, ts,
         );
@@ -362,7 +495,7 @@ export function reviewCorrectionRequest(db, reviewer, requestId, input, now = ne
       action: decision === 'approved' ? 'correction.approve' : 'correction.reject',
       targetType: 'correction_request',
       targetId: requestId,
-      summary: `${decision === 'approved' ? '通过' : '驳回'} ${targetUser.name} ${reqRow.date} ${reqRow.kind === 'in' ? '上线' : '下线'}补登申诉`,
+      summary: `${decision === 'approved' ? '通过' : '驳回'} ${targetUser.name} ${reqRow.date} ${reqRow.kind === 'in' ? '签到' : '签退'}补签申诉`,
       detail: { userId: targetUser.id, date: reqRow.date, segmentIndex: reqRow.segment_index, kind: reqRow.kind, reviewNote },
     });
 
@@ -427,7 +560,7 @@ export function adminDirectCorrect(db, actor, input, now = new Date()) {
       action: 'attendance.manual_correct',
       targetType: 'punch_record',
       targetId: `${user.id}:${date}:${segmentIndex}:${kind}`,
-      summary: `管理员人工修正 ${user.name} ${date} ${kind === 'in' ? '上线' : '下线'} 为 ${STATUS_LABELS[targetStatus]}`,
+      summary: `管理员人工修正 ${user.name} ${date} ${kind === 'in' ? '签到' : '签退'} 为 ${STATUS_LABELS[targetStatus]}`,
       detail: { userId, date, segmentIndex, kind, targetStatus, note },
     });
 
@@ -459,7 +592,21 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     tolerantPunches: 0,
   });
 
-  const totals = { ...blankCounts(), totalUsers: users.length, exemptUsers: 0 };
+  const totals = {
+    ...blankCounts(),
+    totalUsers: users.length,
+    exemptUsers: 0,
+    totalHours: 0,
+    eggSixths: 0,
+    eggLabel: '0',
+    eggDecimal: 0,
+    rewardRmb: 0,
+    fullDays: 0,
+    sixHourDays: 0,
+    fourHourDays: 0,
+    qualifiedDays: 0,
+    eggUnitRmb: EGG_UNIT_RMB,
+  };
 
   for (const user of users) {
     const userWs = ctx.workstationsByUser.get(user.id) || [];
@@ -484,13 +631,29 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
       primaryWorkstationLabel: primaryWs ? [primaryLoc?.seat_prefix ? `${primaryLoc.seat_prefix}-${primaryWs.code}` : primaryWs.code, primaryWs.building_room].filter(Boolean).join(' · ') : '',
       ...blankCounts(),
       attendanceRate: null,
+      totalHours: 0,
+      eggSixths: 0,
+      eggLabel: '0',
+      eggDecimal: 0,
+      rewardRmb: 0,
+      fullDays: 0,
+      sixHourDays: 0,
+      fourHourDays: 0,
+      qualifiedDays: 0,
     };
 
     for (const date of dates) {
       const daySchedule = resolveUserDaySchedule(user, date, ctx);
       const dayNodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
-      for (const node of dayNodes) {
-        if (locationId && node.locationId !== locationId) continue;
+      const scopedDayNodes = locationId ? dayNodes.filter(n => n.locationId === locationId) : dayNodes;
+      const dayEgg = computeDayEggStats(scopedDayNodes, { date, now });
+      uSummary.totalHours += dayEgg.hours;
+      uSummary.eggSixths += dayEgg.eggSixths;
+      if (dayEgg.tier === 'full') uSummary.fullDays++;
+      else if (dayEgg.tier === 'two_thirds') uSummary.sixHourDays++;
+      else if (dayEgg.tier === 'half') uSummary.fourHourDays++;
+
+      for (const node of scopedDayNodes) {
 
         const locKey = node.locationId || '__unbound__';
         if (!byLocationMap.has(locKey)) {
@@ -533,6 +696,18 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
 
     const finished = uSummary.normal + uSummary.late + uSummary.early + uSummary.missing;
     uSummary.attendanceRate = finished > 0 ? Math.round(((uSummary.normal + uSummary.late + uSummary.early) / finished) * 1000) / 10 : null;
+    uSummary.totalHours = Math.round(uSummary.totalHours * 100) / 100;
+    uSummary.qualifiedDays = uSummary.fullDays + uSummary.sixHourDays + uSummary.fourHourDays;
+    uSummary.eggLabel = formatEggFraction(uSummary.eggSixths);
+    uSummary.eggDecimal = Math.round((uSummary.eggSixths / 6) * 100) / 100;
+    uSummary.rewardRmb = eggSixthsToRmb(uSummary.eggSixths);
+
+    totals.totalHours += uSummary.totalHours;
+    totals.eggSixths += uSummary.eggSixths;
+    totals.fullDays += uSummary.fullDays;
+    totals.sixHourDays += uSummary.sixHourDays;
+    totals.fourHourDays += uSummary.fourHourDays;
+    totals.qualifiedDays += uSummary.qualifiedDays;
     byUserMap.set(user.id, uSummary);
   }
 
@@ -542,6 +717,10 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
   }
   const totalFinished = totals.normal + totals.late + totals.early + totals.missing;
   totals.attendanceRate = totalFinished > 0 ? Math.round(((totals.normal + totals.late + totals.early) / totalFinished) * 1000) / 10 : null;
+  totals.totalHours = Math.round(totals.totalHours * 100) / 100;
+  totals.eggLabel = formatEggFraction(totals.eggSixths);
+  totals.eggDecimal = Math.round((totals.eggSixths / 6) * 100) / 100;
+  totals.rewardRmb = eggSixthsToRmb(totals.eggSixths);
 
   const priority = { missing: 0, late: 1, early: 2, normal: 3 };
   anomalies.sort((a, b) => b.date.localeCompare(a.date) || (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || a.userName.localeCompare(b.userName, 'zh-CN'));
@@ -657,7 +836,7 @@ export function formatReportCsv(report) {
       ? new Date(n.record.punchedAt).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
       : '';
     const remark = n.record?.note
-      || (n.onLeave ? '飞书请假审批通过免登'
+      || (n.onLeave ? '飞书请假审批通过免签'
         : n.inClass ? `上课中：${(n.courses || []).map(c => `${c.courseName}${c.classroom ? `(${c.classroom})` : ''}`).join('、')}`
           : '');
     rows.push([
@@ -668,7 +847,7 @@ export function formatReportCsv(report) {
       n.researchGroup,
       n.advisorName,
       `${n.scheduledStart}-${n.scheduledEnd}`,
-      n.kind === 'in' ? '上线' : '下线',
+      n.kind === 'in' ? '签到' : '签退',
       n.locationName,
       n.workstationLabel || '未指定工位',
       STATUS_LABELS[n.status] || n.status,
@@ -679,5 +858,49 @@ export function formatReportCsv(report) {
       remark,
     ]);
   }
+  return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
+}
+
+export function formatEggsCsv(report) {
+  const header = [
+    '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位',
+    '统计区间', '累计工时(小时)', '满8小时天数(1颗)', '满6小时天数(2/3颗)', '满4小时天数(1/2颗)',
+    '有效得蛋天数', '累计鸡蛋(颗)', '累计鸡蛋(小数)', '单价(元/颗)', '折合兑换金额(元)',
+  ];
+  const rangeLabel = `${report.from} ~ ${report.to}`;
+  const rows = [header];
+  for (const u of report.byUser) {
+    rows.push([
+      u.name,
+      u.employeeNo,
+      MEMBER_TYPE_LABELS[u.memberType] || u.memberType,
+      u.researchGroup,
+      u.advisorName,
+      [u.primaryLocationName, u.primaryWorkstationLabel].filter(Boolean).join(' · '),
+      rangeLabel,
+      u.totalHours.toFixed(2),
+      u.fullDays,
+      u.sixHourDays,
+      u.fourHourDays,
+      u.qualifiedDays,
+      u.eggLabel,
+      u.eggDecimal.toFixed(2),
+      EGG_UNIT_RMB,
+      u.rewardRmb.toFixed(2),
+    ]);
+  }
+  rows.push([
+    '合计', '', '', '', '', '',
+    rangeLabel,
+    report.totals.totalHours.toFixed(2),
+    report.totals.fullDays,
+    report.totals.sixHourDays,
+    report.totals.fourHourDays,
+    report.totals.qualifiedDays,
+    report.totals.eggLabel,
+    report.totals.eggDecimal.toFixed(2),
+    EGG_UNIT_RMB,
+    report.totals.rewardRmb.toFixed(2),
+  ]);
   return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
 }

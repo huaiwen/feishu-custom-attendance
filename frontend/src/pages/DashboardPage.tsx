@@ -62,17 +62,17 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
       {/* Top KPI Strip */}
       <div className="ud-kpi-grid">
         <div className="ud-kpi">
-          <div className="ud-kpi-label">今日应上线节点</div>
+          <div className="ud-kpi-label">今日应签到节点</div>
           <div className="ud-kpi-value">{totals.expected}</div>
-          <div className="ud-kpi-sub">共 {totals.totalUsers} 人（免登 {totals.exemptUsers} 人）</div>
+          <div className="ud-kpi-sub">共 {totals.totalUsers} 人（免签 {totals.exemptUsers} 人）</div>
         </div>
         <div className="ud-kpi">
           <div className="ud-kpi-label">正常在线</div>
           <div className="ud-kpi-value green">{totals.normal}</div>
-          <div className="ud-kpi-sub">待上线/下线 {totals.pending} 次</div>
+          <div className="ud-kpi-sub">待签到/签退 {totals.pending} 次</div>
         </div>
         <div className="ud-kpi">
-          <div className="ud-kpi-label">未上线 / 晚到提前下线</div>
+          <div className="ud-kpi-label">未签到 / 晚到提前签退</div>
           <div className={`ud-kpi-value ${totals.missing + totals.late + totals.early > 0 ? 'red' : ''}`}>
             {totals.missing} / {totals.late + totals.early}
           </div>
@@ -81,10 +81,10 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
         <div className="ud-kpi">
           <div className="ud-kpi-label">上课中 / 已请假</div>
           <div className="ud-kpi-value blue">{totals.inClass} / {totals.onLeave}</div>
-          <div className="ud-kpi-sub">自动免登不计未上线</div>
+          <div className="ud-kpi-sub">自动免签不计未签到</div>
         </div>
         <div className="ud-kpi" style={{ cursor: 'pointer' }} onClick={() => onNavigate('corrections')}>
-          <div className="ud-kpi-label">待审核补登申诉</div>
+          <div className="ud-kpi-label">待审核补签申诉</div>
           <div className={`ud-kpi-value ${pendingCorrectionsCount > 0 ? 'amber' : ''}`}>{pendingCorrectionsCount}</div>
           <div className="ud-kpi-sub" style={{ color: 'var(--lark-blue)' }}>点击前往审核 →</div>
         </div>
@@ -99,7 +99,7 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
             <Armchair size={13} />工位看板
           </button>
           <button className="ud-btn sm primary" onClick={() => onNavigate('reports')}>
-            多维上下线报告 <ArrowRight size={13} />
+            多维签到报告 <ArrowRight size={13} />
           </button>
         </div>
       </div>
@@ -118,20 +118,20 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
                   <span style={{ width: 10, height: 10, borderRadius: 3, background: site.locationColor, flexShrink: 0 }} />
                   <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{site.locationName}</h3>
                 </div>
-                <span className="ud-tag gray tabular">应上线 {site.expected}</span>
+                <span className="ud-tag gray tabular">应签到 {site.expected}</span>
               </div>
               <div className="ud-card-body">
                 <div style={{ display: 'flex', gap: 14, fontSize: 12, marginBottom: 12, flexWrap: 'wrap' }}>
                   <span>正常 <strong style={{ color: 'var(--green-ink)' }}>{site.normal}</strong></span>
-                  <span>晚到/提前下线 <strong style={{ color: 'var(--amber-ink)' }}>{site.late + site.early}</strong></span>
-                  <span>未上线 <strong style={{ color: 'var(--red-ink)' }}>{site.missing}</strong></span>
+                  <span>晚到/提前签退 <strong style={{ color: 'var(--amber-ink)' }}>{site.late + site.early}</strong></span>
+                  <span>未签到 <strong style={{ color: 'var(--red-ink)' }}>{site.missing}</strong></span>
                   <span>上课中 <strong style={{ color: 'var(--teal-ink)' }}>{site.inClass}</strong></span>
                   <span>请假 <strong style={{ color: 'var(--lark-blue)' }}>{site.onLeave}</strong></span>
                 </div>
 
                 {site.attentionList.length === 0 ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--green-ink)', background: 'var(--green-bg)', padding: '8px 10px', borderRadius: 6 }}>
-                    <CheckCircle2 size={14} />本基地目前无未上线或晚到异常
+                    <CheckCircle2 size={14} />本基地目前无未签到或晚到异常
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -145,7 +145,7 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                           <span className="tabular" style={{ color: 'var(--ink-secondary)' }}>
-                            {item.scheduledTime} {item.kind === 'in' ? '上线' : '下线'}
+                            {item.scheduledTime} {item.kind === 'in' ? '签到' : '签退'}
                           </span>
                           <StatusTag status={item.status} />
                         </div>
@@ -163,7 +163,7 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
         <div className="ud-banner">
           <MapPin size={16} style={{ flexShrink: 0, marginTop: 2 }} />
           <div style={{ flex: 1 }}>
-            还有 <strong>{alerts.unboundWorkstationUsers.length}</strong> 位需上线成员尚未绑定工位（{alerts.unboundWorkstationUsers.slice(0, 6).map((u: any) => u.name).join('、')}{alerts.unboundWorkstationUsers.length > 6 ? ' 等' : ''}），绑定后即可自动匹配基地排班。
+            还有 <strong>{alerts.unboundWorkstationUsers.length}</strong> 位需签到成员尚未绑定工位（{alerts.unboundWorkstationUsers.slice(0, 6).map((u: any) => u.name).join('、')}{alerts.unboundWorkstationUsers.length > 6 ? ' 等' : ''}），绑定后即可自动匹配基地排班。
           </div>
           <button className="ud-btn sm primary" onClick={() => onNavigate('users')}>去绑定工位</button>
         </div>

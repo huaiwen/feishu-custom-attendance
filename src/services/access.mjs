@@ -20,7 +20,14 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
     ? db.prepare('SELECT group_id FROM group_admins WHERE user_id = ?').all(user.id)
     : [];
   const managedGroupIds = managedRows.map(r => r.group_id);
-  const managedLocRows = user
+  const isBootstrapAdmin = Boolean(openId && config.adminOpenIds.includes(openId));
+  let actualRole = 'user';
+  if (isDemo || isBootstrapAdmin || user?.role === 'org_admin') {
+    actualRole = 'org_admin';
+  } else if (managedGroupIds.length > 0 || user?.role === 'group_admin') {
+    actualRole = 'group_admin';
+  }
+  const managedLocRows = user && (actualRole === 'group_admin' || actualRole === 'org_admin')
     ? db.prepare(`
         SELECT la.location_id
         FROM location_admins la
@@ -29,13 +36,6 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
       `).all(user.id)
     : [];
   const managedLocationIds = managedLocRows.map(r => r.location_id);
-  const isBootstrapAdmin = Boolean(openId && config.adminOpenIds.includes(openId));
-  let actualRole = 'user';
-  if (isDemo || isBootstrapAdmin || user?.role === 'org_admin') {
-    actualRole = 'org_admin';
-  } else if (managedGroupIds.length > 0 || user?.role === 'group_admin') {
-    actualRole = 'group_admin';
-  }
 
   const base = {
     openId: openId || user?.open_id || 'demo',
@@ -66,7 +66,14 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
       const lid = previewRole.slice(4);
       const exists = db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(lid);
       assert(Boolean(exists), '请选择有效的预览基地', 400);
-      return { ...base, role: 'user', managedGroupIds: [], managedLocationIds: [lid], previewing: true };
+      const firstGroup = db.prepare('SELECT id FROM attendance_groups ORDER BY created_at ASC LIMIT 1').get();
+      return {
+        ...base,
+        role: 'group_admin',
+        managedGroupIds: firstGroup ? [firstGroup.id] : [],
+        managedLocationIds: [lid],
+        previewing: true,
+      };
     }
     assert(false, '无效的角色预览参数', 400);
   }

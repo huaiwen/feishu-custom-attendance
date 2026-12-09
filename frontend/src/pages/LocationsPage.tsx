@@ -14,7 +14,7 @@ interface Props {
 export function LocationsPage({ boot, onToast }: Props) {
   const isOrgAdmin = boot.session.role === 'org_admin';
   const [locations, setLocations] = useState<LocationItem[]>([]);
-  const [allUsers, setAllUsers] = useState<Array<{ id: string; name: string; departmentPath?: string }>>([]);
+  const [allUsers, setAllUsers] = useState<Array<{ id: string; name: string; departmentPath?: string; role?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [drawerItem, setDrawerItem] = useState<any>(null);
   const [configLocation, setConfigLocation] = useState<LocationItem | null>(null);
@@ -56,9 +56,10 @@ export function LocationsPage({ boot, onToast }: Props) {
   );
 
   const filteredAdminUsers = useMemo(() => {
+    const candidates = allUsers.filter(u => u.role === 'group_admin');
     const q = adminSearch.trim().toLowerCase();
-    if (!q) return allUsers;
-    return allUsers.filter(u => `${u.name} ${u.departmentPath || ''}`.toLowerCase().includes(q));
+    if (!q) return candidates;
+    return candidates.filter(u => `${u.name} ${u.departmentPath || ''}`.toLowerCase().includes(q));
   }, [allUsers, adminSearch]);
 
   const openEdit = (loc?: LocationItem) => {
@@ -108,7 +109,7 @@ export function LocationsPage({ boot, onToast }: Props) {
   };
 
   const handleDelete = async (loc: LocationItem) => {
-    if (!confirm(`确定移除工作基地「${loc.name}」吗？历史上下线记录会保留。`)) return;
+    if (!confirm(`确定移除工作基地「${loc.name}」吗？历史签到签退记录会保留。`)) return;
     try {
       await api(`/api/locations/${encodeURIComponent(loc.id)}`, {}, 'DELETE');
       onToast('已删除工作基地', 'success');
@@ -275,20 +276,24 @@ export function LocationsPage({ boot, onToast }: Props) {
 
           {isOrgAdmin && (
             <div className="ud-field">
-              <label className="ud-field-label">基地管理员（可配置本基地工位与排布图）</label>
+              <label className="ud-field-label">基地管理员（从小组管理员中指定，负责该基地与工位排布）</label>
               <div style={{ position: 'relative', marginBottom: 8 }}>
                 <Search size={13} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ink-tertiary)' }} />
                 <input
                   type="text"
                   className="ud-input"
                   style={{ paddingLeft: 28 }}
-                  placeholder="搜索成员姓名或部门…"
+                  placeholder="搜索小组管理员姓名或部门…"
                   value={adminSearch}
                   onChange={e => setAdminSearch(e.target.value)}
                 />
               </div>
               <div style={{ maxHeight: 160, overflowY: 'auto', border: '1px solid var(--border-card)', borderRadius: 6, padding: 6, display: 'grid', gap: 4 }}>
-                {filteredAdminUsers.map(u => (
+                {filteredAdminUsers.length === 0 ? (
+                  <div style={{ padding: 12, textAlign: 'center', fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    暂无可选小组管理员，请先在「成员与工位」中将成员设为分组负责人
+                  </div>
+                ) : filteredAdminUsers.map(u => (
                   <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 4, cursor: 'pointer', background: adminIds.includes(u.id) ? 'var(--lark-blue-tint)' : 'transparent' }}>
                     <input
                       type="checkbox"

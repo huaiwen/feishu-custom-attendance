@@ -23,7 +23,7 @@ import {
 import {
   evaluateUserDayNodes, loadRecordsAndCorrections, submitPunch,
   createCorrectionRequest, reviewCorrectionRequest, adminDirectCorrect,
-  buildAttendanceReport, buildDashboard, formatReportCsv, csvCell,
+  buildAttendanceReport, buildDashboard, formatReportCsv, formatEggsCsv, buildUserEggSummary, csvCell,
   MEMBER_TYPE_LABELS, CORRECTION_REASONS,
 } from './services/attendance.mjs';
 import {
@@ -203,7 +203,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       throw new AppError('此账号不属于配置的企业', 403);
     }
     const user = ensureBootstrapAdminUser(identity);
-    assert(Boolean(user && user.active && user.feishu_status === 'active'), '你尚未加入上线助手或账号已停用，请联系组织管理员', 403);
+    assert(Boolean(user && user.active && user.feishu_status === 'active'), '你尚未加入签到小助手或账号已停用，请联系组织管理员', 403);
     const sid = randomBytes(32).toString('hex');
     const nowMs = Date.now();
     db.prepare('INSERT INTO sessions(id, open_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
@@ -263,7 +263,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         finally { widgetConcurrent--; }
         if (config.tenantKey && identity.tenantKey !== config.tenantKey) throw new AppError('此账号不属于本组织', 403);
         const user = db.prepare("SELECT * FROM users WHERE open_id = ? AND active = 1 AND feishu_status = 'active'").get(identity.openId);
-        assert(Boolean(user), '尚未加入上线助手或账号已停用，请联系组织管理员', 403);
+        assert(Boolean(user), '尚未加入签到小助手或账号已停用，请联系组织管理员', 403);
         return json(200, buildWidgetPayload(db, user, new Date(nowMs)));
       }
 
@@ -406,7 +406,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (url.pathname === '/api/users' && req.method === 'GET') {
         requireAuth(session);
         if (url.searchParams.get('scope') === 'assignable' && isLocationAdmin(session)) {
-          const allActive = db.prepare('SELECT id, name, employee_no, department_path, research_group, member_type, group_id FROM users WHERE active = 1 ORDER BY name COLLATE NOCASE ASC').all();
+          const allActive = db.prepare('SELECT id, name, employee_no, department_path, research_group, member_type, group_id, role FROM users WHERE active = 1 ORDER BY name COLLATE NOCASE ASC').all();
+          const groupAdminSet = new Set(db.prepare('SELECT DISTINCT user_id FROM group_admins').all().map(r => r.user_id));
           return json(200, {
             users: allActive.map(u => ({
               id: u.id,
@@ -416,6 +417,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
               researchGroup: u.research_group,
               memberType: u.member_type,
               groupId: u.group_id,
+              role: u.role === 'org_admin' ? 'org_admin' : (u.role === 'group_admin' || groupAdminSet.has(u.id) ? 'group_admin' : 'user'),
             })),
             teachers: [],
           });
@@ -459,7 +461,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           id, `ou_demo_${id.slice(0, 8)}`, name, employeeNo, departmentPath,
           memberType, body.advisorId || null, cleanText(body.advisorName, '指导教师', 80),
           cleanText(body.researchGroup, '课题组', 80), groupId,
-          body.exemptAttendance ? 1 : 0, cleanText(body.exemptReason, '免登原因', 120),
+          body.exemptAttendance ? 1 : 0, cleanText(body.exemptReason, '免签原因', 120),
           cleanText(body.notes, '备注', 300), nowIso, nowIso,
         );
         return json(200, { id });
@@ -484,8 +486,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           if (advisorId) assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ?').get(advisorId)), '所选指导教师不存在');
           const advisorName = body.advisorName !== undefined ? cleanText(body.advisorName, '指导教师', 80) : target.advisor_name;
           const researchGroup = body.researchGroup !== undefined ? cleanText(body.researchGroup, '课题组', 80) : target.research_group;
-          const exemptAttendance = body.exemptAttendance !== undefined ? cleanBoolean(body.exemptAttendance, '是否免登') : Boolean(target.exempt_attendance);
-          const exemptReason = body.exemptReason !== undefined ? cleanText(body.exemptReason, '免登原因', 120) : target.exempt_reason;
+          const exemptAttendance = body.exemptAttendance !== undefined ? cleanBoolean(body.exemptAttendance, '是否免签') : Boolean(target.exempt_attendance);
+          const exemptReason = body.exemptReason !== undefined ? cleanText(body.exemptReason, '免签原因', 120) : target.exempt_reason;
           const notes = body.notes !== undefined ? cleanText(body.notes, '备注', 300) : target.notes;
           // Allow editing employeeNo locally only if Feishu hasn't populated it or in demo mode
           const employeeNo = body.employeeNo !== undefined ? cleanText(body.employeeNo, '工号/学号', 80) : target.employee_no;
@@ -524,10 +526,14 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             if (Array.isArray(body.managedLocationIds)) {
               const uniqueLids = [...new Set(body.managedLocationIds.filter(Boolean))];
               db.prepare('DELETE FROM location_admins WHERE user_id = ?').run(targetId);
-              for (const lid of uniqueLids) {
-                assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(lid)), '负责基地不存在');
-                db.prepare('INSERT INTO location_admins(location_id, user_id) VALUES (?, ?)').run(lid, targetId);
+              if (role === 'group_admin') {
+                for (const lid of uniqueLids) {
+                  assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(lid)), '负责基地不存在');
+                  db.prepare('INSERT INTO location_admins(location_id, user_id) VALUES (?, ?)').run(lid, targetId);
+                }
               }
+            } else if (role !== 'group_admin') {
+              db.prepare('DELETE FROM location_admins WHERE user_id = ?').run(targetId);
             }
           }
 
@@ -547,7 +553,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             action: 'user.profile.update',
             targetType: 'user',
             targetId,
-            summary: `更新成员 ${target.name} 的档案（身份/课题组/导师/免登/角色）`,
+            summary: `更新成员 ${target.name} 的档案（身份/课题组/导师/免签/角色）`,
           });
 
           const groupsMap = new Map(db.prepare('SELECT * FROM attendance_groups').all().map(g => [g.id, g]));
@@ -574,7 +580,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             action: 'user.remove',
             targetType: 'user',
             targetId,
-            summary: `移出上线名单：${target.name}`,
+            summary: `移出签到名单：${target.name}`,
           });
         });
         return json(200, { ok: true });
@@ -780,7 +786,10 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             const uniqueAdmins = [...new Set(body.adminIds.filter(Boolean))];
             db.prepare('DELETE FROM location_admins WHERE location_id = ?').run(id);
             for (const uid of uniqueAdmins) {
-              assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(uid)), '包含无效的基地管理员');
+              const cand = db.prepare('SELECT id, role FROM users WHERE id = ? AND active = 1').get(uid);
+              assert(Boolean(cand), '包含无效的基地管理员');
+              const isGrpAdmin = cand.role === 'group_admin' || Boolean(db.prepare('SELECT 1 FROM group_admins WHERE user_id = ? LIMIT 1').get(uid));
+              assert(isGrpAdmin || cand.role === 'org_admin', '基地管理员须先设为小组管理员（分组负责人）');
               db.prepare('INSERT INTO location_admins(location_id, user_id) VALUES (?, ?)').run(id, uid);
             }
           }
@@ -1163,6 +1172,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           WHERE b.user_id = ? AND b.date = ?
         `).all(user.id, today);
 
+        const eggSummary = buildUserEggSummary(db, user, nowDate);
+
         return json(200, {
           today,
           now: nowDate.toISOString(),
@@ -1178,6 +1189,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           todayBookings,
           schedule: daySchedule,
           nodes,
+          eggSummary,
         });
       }
 
@@ -1186,7 +1198,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const key = url.searchParams.get('key') || '';
         const row = db.prepare("SELECT * FROM reminder_deliveries WHERE key = ? AND open_id = ? AND type = 'checkin' AND status = 'sent'")
           .get(key, session.openId);
-        assert(Boolean(row), '这张提醒卡片不可用，请打开应用上线/下线', 404);
+        assert(Boolean(row), '这张提醒卡片不可用，请打开应用签到/签退', 404);
         const meta = JSON.parse(row.meta_json || '{}');
         const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(session.userId);
         assert(Boolean(user), '成员不存在', 404);
@@ -1299,7 +1311,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         requireManager(session);
         const reqId = decodeURIComponent(corrReviewMatch[1]);
         const row = db.prepare('SELECT c.*, u.group_id FROM correction_requests c JOIN users u ON u.id = c.user_id WHERE c.id = ?').get(reqId);
-        assert(Boolean(row), '补登申诉不存在', 404);
+        assert(Boolean(row), '补签申诉不存在', 404);
         if (!isOrgAdmin(session)) requireManagesGroup(db, session, row.group_id);
         const updated = reviewCorrectionRequest(db, session, reqId, await readJsonBody(req), new Date(nowMs));
         return json(200, { correction: updated });
@@ -1315,7 +1327,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       // ============ Reports & CSV Export ============
-      if ((url.pathname === '/api/reports' || url.pathname === '/api/reports.csv') && req.method === 'GET') {
+      if ((url.pathname === '/api/reports' || url.pathname === '/api/reports.csv' || url.pathname === '/api/reports/eggs.csv') && req.method === 'GET') {
         requireAuth(session);
         const today = clockParts(new Date(nowMs)).date;
         const from = url.searchParams.get('from') || `${today.slice(0, 7)}-01`;
@@ -1337,6 +1349,13 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           status: url.searchParams.get('status') || '',
         }, new Date(nowMs));
 
+        if (url.pathname === '/api/reports/eggs.csv') {
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="egg-settlement-${from}_to_${to}.csv"`,
+          });
+          return res.end(formatEggsCsv(report));
+        }
         if (url.pathname.endsWith('.csv')) {
           res.writeHead(200, {
             'Content-Type': 'text/csv; charset=utf-8',

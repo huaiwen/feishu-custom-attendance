@@ -142,7 +142,7 @@ export function createFeishuSdkApi(config) {
         params: { user_id_type: 'open_id', idempotency_key: key },
         data: {
           summary,
-          description: '来自上线助手的已通过审批',
+          description: '来自签到小助手的已通过审批',
           start_time: { timestamp: String(Math.floor(Date.parse(range.start) / 1000)), timezone: 'Asia/Shanghai' },
           end_time: { timestamp: String(Math.floor(Date.parse(range.end) / 1000)), timezone: 'Asia/Shanghai' },
           visibility: 'private',
@@ -466,7 +466,7 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
                 ranges.length ? ranges[0].start.slice(0, 10) : '审批状态更新',
                 approved
                   ? row.kind === 'leave'
-                    ? '审批已通过，对应时段已自动免登。点击下方按钮可将请假同步至飞书日历。'
+                    ? '审批已通过，对应时段已自动免签。点击下方按钮可将请假同步至飞书日历。'
                     : '加班审批已通过。抵达现场后打开本页核验位置即可加入飞书日历。'
                   : row.parse_error || '请在飞书审批中查看详情。',
                 approved ? (row.kind === 'leave' ? '加入我的日历' : '核验加班地点') : '查看申请',
@@ -551,10 +551,10 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
         ORDER BY p.created_at ASC LIMIT 25
       `).all();
       for (const p of unarchivedPunches) {
-        const statusLabel = { normal: '正常', late: '晚到', early: '提前下线' }[p.status] || p.status;
+        const statusLabel = { normal: '正常', late: '晚到', early: '提前签退' }[p.status] || p.status;
         await syncArchiveRecord(`punch:${p.id}`, {
           '业务编号': `punch:${p.id}`,
-          '类型': p.kind === 'in' ? '上线' : '下线',
+          '类型': p.kind === 'in' ? '签到' : '签退',
           '员工': p.user_name,
           '部门': p.department_path || '',
           '开始': p.punched_at,

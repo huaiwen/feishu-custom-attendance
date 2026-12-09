@@ -78,7 +78,7 @@ export function getReminderPreferences(db, userId, role) {
 
 export function saveReminderPreferences(db, userId, role, input) {
   assertObject(input);
-  assert(typeof input.checkinEnabled === 'boolean', '上线提醒开关必须是布尔值');
+  assert(typeof input.checkinEnabled === 'boolean', '签到提醒开关必须是布尔值');
   assert([15, 30].includes(input.beforeMinutes), '提前提醒时间请选择 15 或 30 分钟');
   let adminDigestEnabled = DEFAULT_REMINDER_PREFS.adminDigestEnabled;
   let adminDigestTimes = DEFAULT_REMINDER_PREFS.adminDigestTimes;
@@ -123,11 +123,11 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
   const total = dayNodes.filter(n => !['on_leave', 'in_class'].includes(n.status)).length;
 
   const isDone = Boolean(node?.record);
-  const label = node?.kind === 'in' ? '上线' : '下线';
-  const title = test ? '上线助手 · 测试提醒' : isDone ? `${label}成功` : `${label}提醒`;
+  const label = node?.kind === 'in' ? '签到' : '签退';
+  const title = test ? '签到小助手 · 测试提醒' : isDone ? `${label}成功` : `${label}提醒`;
   const progress = remaining.length > 0
-    ? `今日还剩 ${remaining.length} 次待上线/下线`
-    : total > 0 ? '今日上下线已全部完成' : '今日无须上线';
+    ? `今日还剩 ${remaining.length} 次待签到/签退`
+    : total > 0 ? '今日签到签退已全部完成' : '今日无须签到';
 
   const lines = [`日期：${date}`];
   if (node) {
@@ -163,12 +163,12 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
             tag: 'plain_text',
             text_size: 'notation',
             text_color: 'grey',
-            content: '今日待处理：\n' + remaining.map(n => `${n.scheduledTime} ${n.kind === 'in' ? '上线' : '下线'} · ${n.locationShortName}${n.workstationLabel ? ` (${n.workstationLabel})` : ''}`).join('\n'),
+            content: '今日待处理：\n' + remaining.map(n => `${n.scheduledTime} ${n.kind === 'in' ? '签到' : '签退'} · ${n.locationShortName}${n.workstationLabel ? ` (${n.workstationLabel})` : ''}`).join('\n'),
           },
         }] : []),
         {
           tag: 'button',
-          text: { tag: 'plain_text', content: canPunch ? `立即定位${label}` : isDone ? '查看上下线记录' : '打开上线助手' },
+          text: { tag: 'plain_text', content: canPunch ? `立即定位${label}` : isDone ? '查看签到签退记录' : '打开签到小助手' },
           type: 'primary_filled',
           width: 'fill',
           size: 'large',
@@ -345,17 +345,17 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
 
           const lines = issues.length > 0
             ? issues.slice(0, 12).map(n =>
-              `· ${n.userName}｜${n.locationShortName}${n.workstationLabel ? `(${n.workstationLabel})` : ''}｜${n.scheduledTime} ${n.kind === 'in' ? '上线' : '下线'}「${STATUS_LABELS[n.status]}」`,
+              `· ${n.userName}｜${n.locationShortName}${n.workstationLabel ? `(${n.workstationLabel})` : ''}｜${n.scheduledTime} ${n.kind === 'in' ? '签到' : '签退'}「${STATUS_LABELS[n.status]}」`,
             )
-            : ['当前暂无未上线、晚到或提前下线异常。'];
+            : ['当前暂无未签到、晚到或提前签退异常。'];
           if (issues.length > 12) lines.push(`…共 ${issues.length} 条异常，点击查看完整报告`);
 
           const card = buildInfoCard(
             config,
-            '上下线异常汇总',
+            '签到签退异常汇总',
             `${today} ${hhmm} · ${issues.length} 条需关注`,
             lines.join('\n'),
-            '查看上下线报告',
+            '查看签到报告',
             `${config.baseUrl}/#reports`,
             issues.length > 0 ? 'orange' : 'green',
           );
@@ -380,9 +380,9 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
       const key = createHash('sha256').update(`corr:${reqRow.id}:${r.id}`).digest('hex').slice(0, 40);
       const card = buildInfoCard(
         config,
-        '新的补登 / 异常申诉',
+        '新的补签 / 异常申诉',
         `${applicant.name} · ${reqRow.date}`,
-        `基地工位：${reqRow.location_name}${reqRow.workstation_label ? `（${reqRow.workstation_label}）` : ''}\n节点：${reqRow.requested_time} ${reqRow.kind === 'in' ? '上线' : '下线'}（原状态：${STATUS_LABELS[reqRow.original_status] || reqRow.original_status}）\n申诉说明：${reqRow.reason_detail}`,
+        `基地工位：${reqRow.location_name}${reqRow.workstation_label ? `（${reqRow.workstation_label}）` : ''}\n节点：${reqRow.requested_time} ${reqRow.kind === 'in' ? '签到' : '签退'}（原状态：${STATUS_LABELS[reqRow.original_status] || reqRow.original_status}）\n申诉说明：${reqRow.reason_detail}`,
         '前往审核处理',
         `${config.baseUrl}/#corrections`,
         'blue',

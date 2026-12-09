@@ -18,7 +18,7 @@ function addDaysIso(iso: string, days: number) {
 
 export function ReportsPage({ boot, onToast }: Props) {
   const isManager = boot.session.role !== 'user';
-  const [subTab, setSubTab] = useState<'anomalies' | 'byLocation' | 'byUser' | 'allNodes'>('anomalies');
+  const [subTab, setSubTab] = useState<'eggs' | 'anomalies' | 'byLocation' | 'byUser' | 'allNodes'>('eggs');
   const [from, setFrom] = useState(`${boot.today.slice(0, 7)}-01`);
   const [to, setTo] = useState(boot.today);
   const [groupId, setGroupId] = useState('');
@@ -60,7 +60,7 @@ export function ReportsPage({ boot, onToast }: Props) {
       const res = await api(`/api/reports?${buildQuery()}`);
       setReport(res);
     } catch (e: any) {
-      onToast(e.message || '生成上下线报告失败', 'error');
+      onToast(e.message || '生成签到报告失败', 'error');
     } finally {
       setLoading(false);
     }
@@ -97,7 +97,7 @@ export function ReportsPage({ boot, onToast }: Props) {
         reasonDetail,
         requestedTime: appealNode.scheduledTime,
       });
-      onToast('补登申诉已提交', 'success');
+      onToast('补签申诉已提交', 'success');
       setAppealNode(null);
       await load();
     } catch (err: any) {
@@ -136,22 +136,27 @@ export function ReportsPage({ boot, onToast }: Props) {
           </select>
           <select className="ud-select" style={{ width: 120 }} value={status} onChange={e => setStatus(e.target.value)}>
             <option value="">全部状态</option>
-            <option value="missing">未上线</option>
+            <option value="missing">未签到</option>
             <option value="late">晚到</option>
-            <option value="early">提前下线</option>
+            <option value="early">提前签退</option>
             <option value="normal">正常</option>
             <option value="in_class">上课中</option>
             <option value="on_leave">已请假</option>
           </select>
 
-          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
+          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
             {!boot.session.previewing && (
-              <a className="ud-btn sm" href={`/api/reports.csv?${buildQuery()}`} download>
-                <Download size={13} />导出 CSV
-              </a>
+              <>
+                <a className="ud-btn sm primary" href={`/api/reports/eggs.csv?${buildQuery()}`} download>
+                  <Download size={13} />导出鸡蛋结算 CSV
+                </a>
+                <a className="ud-btn sm" href={`/api/reports.csv?${buildQuery()}`} download>
+                  <Download size={13} />导出明细 CSV
+                </a>
+              </>
             )}
             {boot.integration.ledgerUrl && (
-              <a className="ud-btn sm primary" href={boot.integration.ledgerUrl} target="_blank" rel="noopener noreferrer">
+              <a className="ud-btn sm" href={boot.integration.ledgerUrl} target="_blank" rel="noopener noreferrer">
                 <ExternalLink size={13} />飞书台账
               </a>
             )}
@@ -163,39 +168,51 @@ export function ReportsPage({ boot, onToast }: Props) {
       {report && (
         <div className="ud-kpi-grid">
           <div className="ud-kpi">
-            <div className="ud-kpi-label">综合出勤率</div>
-            <div className="ud-kpi-value blue">{report.totals.attendanceRate !== null ? `${report.totals.attendanceRate}%` : '—'}</div>
-            <div className="ud-kpi-sub">应上线 {report.totals.expected} 次 · 补登 {report.totals.corrected} 次</div>
+            <div className="ud-kpi-label">🥚 累计鸡蛋 / 折合兑换</div>
+            <div className="ud-kpi-value amber">
+              {report.totals.eggLabel} 颗
+            </div>
+            <div className="ud-kpi-sub tabular">
+              约 ¥{Number(report.totals.rewardRmb || 0).toFixed(2)} · 累计 {report.totals.totalHours}h
+            </div>
           </div>
           <div className="ud-kpi">
-            <div className="ud-kpi-label">正常上线 / 下线</div>
+            <div className="ud-kpi-label">综合出勤率</div>
+            <div className="ud-kpi-value blue">{report.totals.attendanceRate !== null ? `${report.totals.attendanceRate}%` : '—'}</div>
+            <div className="ud-kpi-sub">应签到 {report.totals.expected} 次 · 补签 {report.totals.corrected} 次</div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">正常签到 / 签退</div>
             <div className="ud-kpi-value green">{report.totals.normal}</div>
             <div className="ud-kpi-sub">室内宽容放行 {report.totals.tolerantPunches} 次</div>
           </div>
           <div className="ud-kpi">
-            <div className="ud-kpi-label">未上线次数</div>
+            <div className="ud-kpi-label">未签到次数</div>
             <div className={`ud-kpi-value ${report.totals.missing > 0 ? 'red' : ''}`}>{report.totals.missing}</div>
             <div className="ud-kpi-sub">下方明细标明具体基地与工位</div>
           </div>
           <div className="ud-kpi">
-            <div className="ud-kpi-label">晚到 / 提前下线</div>
+            <div className="ud-kpi-label">晚到 / 提前签退</div>
             <div className={`ud-kpi-value ${report.totals.late + report.totals.early > 0 ? 'amber' : ''}`}>
               {report.totals.late} / {report.totals.early}
             </div>
-            <div className="ud-kpi-sub">待上线/下线 {report.totals.pending} 次</div>
+            <div className="ud-kpi-sub">待签到/签退 {report.totals.pending} 次</div>
           </div>
           <div className="ud-kpi">
             <div className="ud-kpi-label">上课中 / 已请假</div>
             <div className="ud-kpi-value">{report.totals.inClass} / {report.totals.onLeave}</div>
-            <div className="ud-kpi-sub">已自动免登不计未上线</div>
+            <div className="ud-kpi-sub">已自动免签不计未签到</div>
           </div>
         </div>
       )}
 
       {/* Sub-tabs */}
       <div className="ud-tabs">
+        <button className={`ud-tab ${subTab === 'eggs' ? 'active' : ''}`} onClick={() => setSubTab('eggs')}>
+          🥚 鸡蛋兑换结算（{report?.totals?.eggLabel ?? 0} 颗 · ¥{Number(report?.totals?.rewardRmb || 0).toFixed(0)}）
+        </button>
         <button className={`ud-tab ${subTab === 'anomalies' ? 'active' : ''}`} onClick={() => setSubTab('anomalies')}>
-          未上线与异常明细（{report?.anomalies?.length ?? 0}）
+          未签到与异常明细（{report?.anomalies?.length ?? 0}）
         </button>
         <button className={`ud-tab ${subTab === 'byLocation' ? 'active' : ''}`} onClick={() => setSubTab('byLocation')}>
           按基地分布（{report?.byLocation?.length ?? 0}）
@@ -204,13 +221,78 @@ export function ReportsPage({ boot, onToast }: Props) {
           按成员汇总（{report?.byUser?.length ?? 0}）
         </button>
         <button className={`ud-tab ${subTab === 'allNodes' ? 'active' : ''}`} onClick={() => setSubTab('allNodes')}>
-          全部上下线流水（{report?.nodes?.length ?? 0}）
+          全部签到签退流水（{report?.nodes?.length ?? 0}）
         </button>
       </div>
 
       <div className="ud-card">
         {loading || !report ? (
           <div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>正在统计报告…</div>
+        ) : subTab === 'eggs' ? (
+          <div>
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+              <span>核算规则：当日有效签到签退累计满 <strong>8 小时 = 1 颗</strong>、满 <strong>6 小时 = ⅔ 颗</strong>、满 <strong>4 小时 = ½ 颗</strong>，每颗折合 <strong>¥{report.totals.eggUnitRmb || 50}</strong>。</span>
+            </div>
+            <div className="ud-table-wrap">
+              <table className="ud-table">
+                <thead>
+                  <tr>
+                    <th>成员 / 身份</th>
+                    <th>主基地与工位</th>
+                    <th>累计工时</th>
+                    <th>满 8h（1颗）</th>
+                    <th>满 6h（⅔颗）</th>
+                    <th>满 4h（½颗）</th>
+                    <th>累计鸡蛋</th>
+                    <th>折合兑换金额</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...report.byUser]
+                    .sort((a: any, b: any) => b.eggSixths - a.eggSixths || b.totalHours - a.totalHours || a.name.localeCompare(b.name, 'zh-CN'))
+                    .map((u: any) => (
+                      <tr key={u.userId}>
+                        <td>
+                          <strong>{u.name}</strong> {u.exemptAttendance && <span className="ud-tag purple">免签</span>}
+                          <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                            {u.employeeNo || '—'} · {boot.memberTypeLabels[u.memberType] || u.memberType}
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ fontSize: 12, fontWeight: 500 }}>{u.primaryLocationName || '—'}</div>
+                          <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.primaryWorkstationLabel || ''}</div>
+                        </td>
+                        <td className="tabular">{u.totalHours.toFixed(1)} h</td>
+                        <td className="tabular" style={{ color: u.fullDays ? 'var(--green-ink)' : 'var(--ink-tertiary)', fontWeight: u.fullDays ? 600 : 400 }}>{u.fullDays} 天</td>
+                        <td className="tabular" style={{ color: u.sixHourDays ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>{u.sixHourDays} 天</td>
+                        <td className="tabular" style={{ color: u.fourHourDays ? 'var(--lark-blue)' : 'var(--ink-tertiary)' }}>{u.fourHourDays} 天</td>
+                        <td className="tabular">
+                          <strong style={{ color: u.eggSixths > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
+                            🥚 {u.eggLabel} 颗
+                          </strong>
+                        </td>
+                        <td className="tabular">
+                          <strong style={{ color: u.rewardRmb > 0 ? 'var(--green-ink)' : 'var(--ink-tertiary)' }}>
+                            ¥{Number(u.rewardRmb || 0).toFixed(2)}
+                          </strong>
+                        </td>
+                      </tr>
+                    ))}
+                  {report.byUser.length > 0 && (
+                    <tr style={{ background: 'var(--bg-sidebar)', fontWeight: 600 }}>
+                      <td colSpan={2}>合计（{report.byUser.length} 人）</td>
+                      <td className="tabular">{report.totals.totalHours.toFixed(1)} h</td>
+                      <td className="tabular">{report.totals.fullDays} 天</td>
+                      <td className="tabular">{report.totals.sixHourDays} 天</td>
+                      <td className="tabular">{report.totals.fourHourDays} 天</td>
+                      <td className="tabular" style={{ color: 'var(--amber-ink)' }}>🥚 {report.totals.eggLabel} 颗</td>
+                      <td className="tabular" style={{ color: 'var(--green-ink)' }}>¥{Number(report.totals.rewardRmb || 0).toFixed(2)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         ) : (subTab === 'anomalies' || subTab === 'allNodes') ? (
           <div className="ud-table-wrap">
             <table className="ud-table">
@@ -218,7 +300,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                 <tr>
                   <th>日期 / 时段</th>
                   <th>成员（工号·身份）</th>
-                  <th>应上线基地与工位</th>
+                  <th>应签到基地与工位</th>
                   <th>状态</th>
                   <th>实际时间 / 距离与说明</th>
                   <th>操作</th>
@@ -232,7 +314,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                     <td className="tabular">
                       <div><strong>{n.date}</strong></div>
                       <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                        {n.scheduledStart}–{n.scheduledEnd} · {n.kind === 'in' ? '上线' : '下线'}
+                        {n.scheduledStart}–{n.scheduledEnd} · {n.kind === 'in' ? '签到' : '签退'}
                       </div>
                     </td>
                     <td>
@@ -252,9 +334,9 @@ export function ReportsPage({ boot, onToast }: Props) {
                       </div>
                     </td>
                     <td>
-                      <StatusTag status={n.status} text={n.status === 'pending' ? (n.kind === 'in' ? '待上线' : '待下线') : undefined} />
+                      <StatusTag status={n.status} text={n.status === 'pending' ? (n.kind === 'in' ? '待签到' : '待签退') : undefined} />
                       {n.record?.source === 'manual_correction' && (
-                        <div style={{ marginTop: 3 }}><span className="ud-tag blue">已补登修正</span></div>
+                        <div style={{ marginTop: 3 }}><span className="ud-tag blue">已补签修正</span></div>
                       )}
                     </td>
                     <td style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
@@ -270,9 +352,9 @@ export function ReportsPage({ boot, onToast }: Props) {
                       ) : n.status === 'in_class' ? (
                         <span>上课中：{n.courses.map(c => `${c.courseName}${c.classroom ? `(${c.classroom})` : ''}`).join('、')}</span>
                       ) : n.status === 'on_leave' ? (
-                        <span>飞书请假审批通过免登</span>
+                        <span>飞书请假审批通过免签</span>
                       ) : (
-                        <span>未上线</span>
+                        <span>未签到</span>
                       )}
                     </td>
                     <td>
@@ -281,7 +363,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                           className="ud-btn text sm"
                           onClick={() => { setAppealNode(n); setReasonType('gps_drift'); setReasonDetail(''); }}
                         >
-                          申请补登
+                          申请补签
                         </button>
                       ) : n.correction ? (
                         <span className="ud-tag gray">申诉：{n.correction.status === 'pending' ? '待审' : n.correction.status === 'approved' ? '已过' : '驳回'}</span>
@@ -299,11 +381,11 @@ export function ReportsPage({ boot, onToast }: Props) {
                 <tr>
                   <th>工作基地 / 地点</th>
                   <th>出勤率</th>
-                  <th>应上线</th>
+                  <th>应签到</th>
                   <th>正常</th>
                   <th>晚到</th>
-                  <th>提前下线</th>
-                  <th>未上线</th>
+                  <th>提前签退</th>
+                  <th>未签到</th>
                   <th>上课中 / 请假</th>
                   <th>室内宽容</th>
                 </tr>
@@ -339,15 +421,16 @@ export function ReportsPage({ boot, onToast }: Props) {
                   <th>主基地与工位</th>
                   <th>导师 / 课题组</th>
                   <th>出勤率</th>
-                  <th>正常 / 晚到 / 提前下线 / 未上线</th>
-                  <th>上课中 / 请假 / 补登</th>
+                  <th>累计工时 / 鸡蛋</th>
+                  <th>正常 / 晚到 / 提前签退 / 未签到</th>
+                  <th>上课中 / 请假 / 补签</th>
                 </tr>
               </thead>
               <tbody>
                 {report.byUser.map((u: any) => (
                   <tr key={u.userId}>
                     <td>
-                      <strong>{u.name}</strong> {u.exemptAttendance && <span className="ud-tag purple">免登</span>}
+                      <strong>{u.name}</strong> {u.exemptAttendance && <span className="ud-tag purple">免签</span>}
                       <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
                         {u.employeeNo || '—'} · {boot.memberTypeLabels[u.memberType] || u.memberType}
                       </div>
@@ -361,6 +444,10 @@ export function ReportsPage({ boot, onToast }: Props) {
                       <div>{u.researchGroup || ''}</div>
                     </td>
                     <td className="tabular"><strong>{u.attendanceRate !== null ? `${u.attendanceRate}%` : '—'}</strong></td>
+                    <td className="tabular">
+                      <div><strong>🥚 {u.eggLabel} 颗</strong> <span style={{ color: 'var(--green-ink)', fontSize: 12 }}>¥{Number(u.rewardRmb || 0).toFixed(0)}</span></div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.totalHours.toFixed(1)} h</div>
+                    </td>
                     <td className="tabular">
                       <span style={{ color: 'var(--green-ink)' }}>{u.normal}</span> /{' '}
                       <span style={{ color: u.late ? 'var(--amber-ink)' : undefined }}>{u.late}</span> /{' '}
@@ -379,7 +466,7 @@ export function ReportsPage({ boot, onToast }: Props) {
       {/* Inline Appeal Drawer */}
       <Drawer
         open={Boolean(appealNode)}
-        title="发起补登 / 异常申诉"
+        title="发起补签 / 异常申诉"
         subtitle={appealNode ? `${appealNode.date} · ${appealNode.locationName}（${appealNode.workstationLabel || '未指定工位'}）` : ''}
         onClose={() => setAppealNode(null)}
         footer={

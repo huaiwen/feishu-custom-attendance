@@ -265,7 +265,7 @@ export function resolveUserDaySchedule(user, date, ctx) {
       userId: user.id,
       date,
       source: 'exempt',
-      sourceLabel: user.exempt_reason || '免登',
+      sourceLabel: user.exempt_reason || '免签',
       ruleId: null,
       overrideId: null,
       isRestDay: false,

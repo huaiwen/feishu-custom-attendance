@@ -13,16 +13,16 @@
         <text class="number">{{remaining}}</text>
         <view class="count-detail"><text class="count-label">次待处理</text><text class="completed">已完成 {{completed}} / {{total}} 次</text></view>
       </view>
-      <view class="action {{canPunch ? '' : 'secondary'}}" bindtap="openAttendance"><text class="action-label {{canPunch ? '' : 'secondary-label'}}">{{canPunch ? '去上线' : '我的记录'}}</text></view>
+      <view class="action {{canPunch ? '' : 'secondary'}}" bindtap="openAttendance"><text class="action-label {{canPunch ? '' : 'secondary-label'}}">{{canPunch ? '去签到' : '我的记录'}}</text></view>
     </view>
     <text class="next-place">{{next}}</text>
     <text class="places">{{places}}</text>
     <view class="schedule" tt:if="{{expanded}}">
       <text class="schedule-heading">今日安排 · {{date}}</text>
       <view class="schedule-row" tt:for="{{punches}}" tt:key="index">
-        <text class="schedule-label">{{item.label}}</text><text class="schedule-status {{item.status === '已完成' ? 'status-done' : item.status === '未上线' ? 'status-missed' : 'status-pending'}}">{{item.status}}</text>
+        <text class="schedule-label">{{item.label}}</text><text class="schedule-status {{item.status === '已完成' ? 'status-done' : item.status === '未签到' ? 'status-missed' : 'status-pending'}}">{{item.status}}</text>
       </view>
-      <text class="schedule-empty" tt:if="{{!total}}">今日无需上线，请留意后续排班。</text>
+      <text class="schedule-empty" tt:if="{{!total}}">今日无需签到，请留意后续排班。</text>
       <view class="records-link" bindtap="openRecords"><text class="records-label">查看全部 {{total}} 次安排与记录 ›</text></view>
     </view>
   </view>

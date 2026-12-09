@@ -527,9 +527,9 @@ export function cancelWorkstationBooking(db, actor, bookingId, canManageAll = fa
  * Color states per desk:
  * - online: assigned or booked user is currently online (normal punch in period)
  * - late: punched in period, but late or early
- * - missing: scheduled for this desk/period and overdue without coming online (未上线!)
+ * - missing: scheduled for this desk/period and overdue without coming online (未签到!)
  * - conflict: > capacity active users scheduled on a shared desk simultaneously
- * - expected: scheduled & no class, waiting to come online (待上线)
+ * - expected: scheduled & no class, waiting to come online (待签到)
  * - available_temp: assigned users are all in class / on leave / rest -> temporarily free!
  * - available: flexible / unassigned seat ready to book
  */
@@ -599,10 +599,10 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
 
     if (user.exempt_attendance) {
       presence = 'exempt';
-      presenceLabel = '免登';
+      presenceLabel = '免签';
     } else if (punchedNode && hasAbnormal) {
       presence = 'late';
-      presenceLabel = inNode?.status === 'late' ? '晚到在线' : '提前下线';
+      presenceLabel = inNode?.status === 'late' ? '晚到在线' : '提前签退';
     } else if (punchedNode) {
       presence = 'online';
       presenceLabel = '在线';
@@ -614,10 +614,10 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
       presenceLabel = `上课中 · ${courses[0]?.courseName || '已标课程'}`;
     } else if (atThisLocation && hasMissing) {
       presence = 'missing';
-      presenceLabel = '未上线';
+      presenceLabel = '未签到';
     } else if (atThisLocation) {
       presence = 'expected';
-      presenceLabel = '待上线';
+      presenceLabel = '待签到';
     } else if (periodSegs.length > 0) {
       presence = 'other_site';
       presenceLabel = `今日在 ${periodSegs[0].locationShortName}`;
@@ -687,7 +687,7 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
       const who = [...activeAssignees.map(a => a.userName), ...deskBookings.map(b => `${b.userName}(临时)`)];
       if (anyLate) {
         status = 'late';
-        statusLabel = `晚到/提前下线 · ${who.join('、')}`;
+        statusLabel = `晚到/提前签退 · ${who.join('、')}`;
         onlineCount++;
       } else if (anyOnline) {
         status = 'online';
@@ -695,11 +695,11 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
         onlineCount++;
       } else if (anyMissing) {
         status = 'missing';
-        statusLabel = `未上线 · ${who.join('、')}`;
+        statusLabel = `未签到 · ${who.join('、')}`;
         missingCount++;
       } else {
         status = 'expected';
-        statusLabel = `待上线 · ${who.join('、')}`;
+        statusLabel = `待签到 · ${who.join('、')}`;
       }
     } else if (desk.assignees.length > 0) {
       status = 'available_temp';

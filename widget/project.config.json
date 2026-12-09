@@ -1,6 +1,6 @@
 {
   "appid": "cli_replace_before_upload",
-  "projectname": "上线助手",
+  "projectname": "签到小助手",
   "blocks": ["block/index"],
   "setting": {"es6": true, "minified": true}
 }

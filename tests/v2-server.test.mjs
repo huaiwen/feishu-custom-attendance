@@ -191,6 +191,15 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     });
     assert.equal(groupAdminUsers.status, 200);
     assert.ok(groupAdminUsers.data.users.every(u => u.groupId === firstGroupId));
+
+    // 11. Today check-in includes eggSummary & eggs CSV settlement export works
+    const todayRes = await req('/api/checkin/today');
+    assert.equal(todayRes.status, 200);
+    assert.equal(todayRes.data.eggSummary.unitRmb, 50);
+
+    const eggsCsvRes = await req(`/api/reports/eggs.csv?from=${me.data.today}&to=${me.data.today}`);
+    assert.equal(eggsCsvRes.status, 200);
+    assert.ok(eggsCsvRes.data.includes('折合兑换金额(元)'));
   } finally {
     await srv.close();
   }

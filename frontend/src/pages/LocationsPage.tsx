@@ -175,7 +175,7 @@ export function LocationsPage({ boot, onToast }: Props) {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {loc.seatPrefix && <span className="ud-tag purple">前缀 {loc.seatPrefix}</span>}
-                  <span className="ud-tag purple tabular"><Gem size={11} />¥{loc.eggUnitRmb ?? 50}/颗</span>
+                  <span className="ud-tag purple tabular"><Gem size={11} />满8h得 {loc.eggUnitRmb ?? 50} 灵石</span>
                   <span className="ud-tag blue tabular">围栏半径 {loc.radius} 米</span>
                   <span className={`ud-tag ${loc.indoorTolerant ? 'green' : 'gray'}`}>
                     <ShieldCheck size={12} />{loc.indoorTolerant ? '室内 GPS 宽容' : '严格围栏'}
@@ -269,8 +269,9 @@ export function LocationsPage({ boot, onToast }: Props) {
             </div>
             {isOrgAdmin && (
               <div className="ud-field">
-                <label className="ud-field-label">灵石单价（元/颗）</label>
+                <label className="ud-field-label">满 8h 灵石上限（1灵石=1元）</label>
                 <input type="number" min={0} max={1000} step="1" className="ud-input tabular" value={eggUnitRmb} onChange={e => setEggUnitRmb(Number(e.target.value))} required />
+                <span className="ud-field-hint">内大默认 50 灵石/天，纪委可设 100 灵石/天</span>
               </div>
             )}
             <div className="ud-field">

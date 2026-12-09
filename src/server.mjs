@@ -25,6 +25,7 @@ import {
   createCorrectionRequest, reviewCorrectionRequest, adminDirectCorrect,
   buildAttendanceReport, buildDashboard, formatReportCsv, formatEggsCsv,
   buildUserEggSummary, buildBaseCompanionStats, buildUserMonthlyCalendar, csvCell,
+  requestMonthlyWithdrawal, markWithdrawalPaid, listMonthWithdrawals,
   MEMBER_TYPE_LABELS, CORRECTION_REASONS,
 } from './services/attendance.mjs';
 import {
@@ -775,7 +776,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const indoorTolerant = cleanBoolean(body.indoorTolerant, '室内GPS宽容', true);
         const color = /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color.toLowerCase() : '#3370ff';
         const allowedIps = body.allowedIps !== undefined ? cleanText(body.allowedIps, '信任网络出口IP/网段', 500) : undefined;
-        const eggUnitRmb = body.eggUnitRmb !== undefined ? cleanNumber(Number(body.eggUnitRmb), '灵石单价（元/颗）', 0, 1000) : undefined;
+        const eggUnitRmb = body.eggUnitRmb !== undefined ? cleanNumber(Number(body.eggUnitRmb), '每日满8h灵石上限（1灵石=1元）', 0, 1000) : undefined;
         const nowIso = new Date(nowMs).toISOString();
 
         return withTransaction(db, () => {
@@ -1446,6 +1447,39 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         assert(Boolean(target), '成员不存在', 404);
         if (!isOrgAdmin(session)) requireManagesGroup(db, session, target.group_id);
         return json(200, adminDirectCorrect(db, session, body, new Date(nowMs)));
+      }
+
+      // ============ Spirit Stone Withdrawals (Next Month 1st Cash-Out) ============
+      if (url.pathname === '/api/withdrawals' && req.method === 'GET') {
+        requireAuth(session);
+        const nowDate = new Date(nowMs);
+        const month = url.searchParams.get('month') || clockParts(nowDate).date.slice(0, 7);
+        const visibleUsers = getVisibleUsers(db, session);
+        return json(200, {
+          month,
+          withdrawals: listMonthWithdrawals(db, visibleUsers.map(u => u.id), month),
+        });
+      }
+
+      if (url.pathname === '/api/withdrawals/request' && req.method === 'POST') {
+        requireAuth(session);
+        const body = await readJsonBody(req);
+        const uid = config.mode === 'demo' && body.userId ? body.userId : session.userId;
+        assert(Boolean(uid), '当前账号未绑定员工档案', 403);
+        const applicant = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(uid);
+        assert(Boolean(applicant), '成员不存在', 404);
+        const withdrawal = requestMonthlyWithdrawal(db, applicant, body.month, new Date(nowMs));
+        return json(200, { withdrawal });
+      }
+
+      if (url.pathname === '/api/withdrawals/mark-paid' && req.method === 'POST') {
+        requireManager(session);
+        const body = await readJsonBody(req);
+        const target = db.prepare('SELECT id, group_id FROM users WHERE id = ?').get(body.userId);
+        assert(Boolean(target), '成员不存在', 404);
+        if (!isOrgAdmin(session)) requireManagesGroup(db, session, target.group_id);
+        const withdrawal = markWithdrawalPaid(db, session, body, new Date(nowMs));
+        return json(200, { withdrawal });
       }
 
       // ============ Reports & CSV Export ============

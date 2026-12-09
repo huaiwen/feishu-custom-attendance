@@ -17,15 +17,26 @@ export function formatEggCount(val) {
   return String(Number(n.toFixed(2)));
 }
 
-export function effectiveHoursToEggStats(effectiveHours) {
+export function getPreviousMonthStr(yyyyMm) {
+  const [y, m] = yyyyMm.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 2, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getNextMonthStartStr(yyyyMm) {
+  const [y, m] = yyyyMm.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+export function effectiveHoursToEggStats(effectiveHours, dailyMaxStones = EGG_UNIT_RMB) {
   const hrs = Math.max(0, Number(effectiveHours) || 0);
-  const eggs = Math.round((hrs / EGG_FULL_HOURS) * 100) / 100;
-  const rewardRmb = Math.round(((hrs / EGG_FULL_HOURS) * EGG_UNIT_RMB) * 100) / 100;
+  const stones = Math.round(((hrs / EGG_FULL_HOURS) * dailyMaxStones) * 100) / 100;
   return {
-    eggs,
-    eggLabel: formatEggCount(eggs),
-    eggDecimal: eggs,
-    rewardRmb,
+    eggs: stones,
+    eggLabel: formatEggCount(stones),
+    eggDecimal: stones,
+    rewardRmb: stones,
   };
 }
 
@@ -94,8 +105,9 @@ export function computeDayEggStats(dayNodes, { date = '', now = new Date(), void
     tier = 'partial';
   }
 
-  const eggs = Math.round((effectiveHours / EGG_FULL_HOURS) * 100) / 100;
   const rewardRmb = Math.round(rewardRmbRaw * 100) / 100;
+  // 1 灵石 = 1 元
+  const eggs = rewardRmb;
 
   return {
     date,
@@ -156,9 +168,6 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     }
   }
 
-  const monthEggs = Math.round((totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
-  const monthRewardRmb = Math.round(totalRewardRaw * 100) / 100;
-
   // Bonus spirit stones from passed/excused spot checks ("签到彩蛋")
   const bonusMonthRow = db.prepare(`
     SELECT COALESCE(SUM(bonus_eggs), 0) AS total
@@ -173,6 +182,10 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   const monthBonusEggs = Math.round(Number(bonusMonthRow?.total || 0) * 100) / 100;
   const todayBonusEggs = Math.round(Number(bonusTodayRow?.total || 0) * 100) / 100;
 
+  const monthWorkEggs = Math.round(totalRewardRaw * 100) / 100;
+  const monthEggs = Math.round((monthWorkEggs + monthBonusEggs) * 100) / 100;
+  const monthRewardRmb = monthEggs;
+
   // Spirit Stone charging ring + "almost there" nudge
   const projectedHours = Math.round((todayStats.hours + todayStats.ongoingHours) * 100) / 100;
   const completedPercent = Math.min(100, Math.round((todayStats.hours / EGG_FULL_HOURS) * 100));
@@ -186,8 +199,8 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     nextTargetHours = null;
     minutesToNext = 0;
     hint = todayStats.hours >= EGG_FULL_HOURS
-      ? `今日灵石已攒满（¥${todayStats.rewardRmb || displayUnitRmb}），辛苦啦！`
-      : '本段签退后即可攒满 1 颗完整灵石，别忘了按时签退';
+      ? `今日已攒满 ${todayStats.eggLabel || displayUnitRmb} 灵石（= ¥${todayStats.rewardRmb || displayUnitRmb}），辛苦啦！`
+      : `本段签退后即可攒满 ${displayUnitRmb} 灵石，别忘了按时签退`;
   } else if (projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
     stage = 'gathering';
     nextTargetHours = EGG_FULL_HOURS;
@@ -195,7 +208,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     const hRem = Math.floor(minutesToNext / 60);
     const mRem = minutesToNext % 60;
     const remText = hRem > 0 ? `${hRem} 小时${mRem > 0 ? ` ${mRem} 分钟` : ''}` : `${mRem} 分钟`;
-    hint = `再坚持 ${remText}，今日即可攒满 1 颗完整灵石（¥${displayUnitRmb}）`;
+    hint = `再坚持 ${remText}，今日即可攒满 ${displayUnitRmb} 灵石（= ¥${displayUnitRmb}）`;
   } else if (projectedHours > 0) {
     stage = 'warming';
     nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
@@ -208,7 +221,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     stage = 'idle';
     nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
     minutesToNext = 121;
-    hint = `签到即可开始攒灵石：超 2 小时按比例折算，满 8 小时得 1 颗（¥${displayUnitRmb}）`;
+    hint = `1 灵石 = 1 元，下月初可提现（超 2h 按比例，满 8h 得 ${displayUnitRmb} 灵石）`;
   }
 
   // Consecutive valid check-in streak (freezes on rest days, class days, leave days)
@@ -271,8 +284,14 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   const streakProgressInCycle = streakDays % STREAK_REWARD_CYCLE;
   const trust = computeUserTrustProfile(db, user.id, now);
 
+  const currentMonth = today.slice(0, 7);
+  const prevMonth = getPreviousMonthStr(currentMonth);
+  const prevMonthSettlement = computeUserMonthSettlement(db, user, prevMonth, now);
+
   return {
     unitRmb: displayUnitRmb,
+    nextWithdrawDate: getNextMonthStartStr(currentMonth),
+    prevMonthWithdrawal: prevMonthSettlement,
     today: {
       ...todayStats,
       bonusEggs: todayBonusEggs,
@@ -296,14 +315,15 @@ export function buildUserEggSummary(db, user, now = new Date()) {
       trust,
     },
     month: {
-      month: today.slice(0, 7),
+      month: currentMonth,
       from,
       to: today,
       totalHours: Math.round(totalHours * 100) / 100,
+      workEggs: monthWorkEggs,
+      bonusEggs: monthBonusEggs,
       eggs: monthEggs,
       eggLabel: formatEggCount(monthEggs),
       eggDecimal: monthEggs,
-      bonusEggs: monthBonusEggs,
       rewardRmb: monthRewardRmb,
       fullDays,
       partialDays,
@@ -311,6 +331,172 @@ export function buildUserEggSummary(db, user, now = new Date()) {
       daily: daily.reverse(),
     },
   };
+}
+
+export function computeUserMonthSettlement(db, user, monthStr, now = new Date()) {
+  const today = clockParts(now).date;
+  const currentMonth = today.slice(0, 7);
+  const [year, month] = monthStr.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const from = `${monthStr}-01`;
+  const to = `${monthStr}-${String(lastDay).padStart(2, '0')}`;
+  const dates = enumerateDates(from, to);
+
+  const ctx = loadScheduleContext(db, [user.id], from, to);
+  const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, to);
+  const voidedSegs = getVoidedSegmentKeys(db, [user.id], from, to);
+  let workRaw = 0;
+  for (const d of dates) {
+    const sched = resolveUserDaySchedule(user, d, ctx);
+    const nodes = evaluateUserDayNodes(user, sched, recordsMap, correctionsMap, now);
+    workRaw += computeDayEggStats(nodes, { date: d, now, voidedSegs }).rewardRmbRaw;
+  }
+  const bonusRow = db.prepare(`
+    SELECT COALESCE(SUM(bonus_eggs), 0) AS total
+    FROM spot_checks
+    WHERE user_id = ? AND date >= ? AND date <= ? AND status IN ('passed', 'excused')
+  `).get(user.id, from, to);
+
+  const workStones = Math.round(workRaw * 100) / 100;
+  const bonusStones = Math.round(Number(bonusRow?.total || 0) * 100) / 100;
+  const totalStones = Math.round((workStones + bonusStones) * 100) / 100;
+
+  const existing = db.prepare('SELECT * FROM spirit_withdrawals WHERE user_id = ? AND month = ?').get(user.id, monthStr);
+  const isCompletedMonth = monthStr < currentMonth;
+  let status = 'none';
+  if (existing) {
+    status = existing.status; // requested | paid
+  } else if (isCompletedMonth && totalStones > 0) {
+    status = 'available';
+  } else if (!isCompletedMonth && totalStones > 0) {
+    status = 'accruing';
+  }
+
+  return {
+    id: existing?.id || null,
+    month: monthStr,
+    workStones: existing ? Number(existing.work_stones) : workStones,
+    bonusStones: existing ? Number(existing.bonus_stones) : bonusStones,
+    totalStones: existing ? Number(existing.total_stones) : totalStones,
+    amountRmb: existing ? Number(existing.amount_rmb) : totalStones,
+    status,
+    canRequest: isCompletedMonth && !existing && totalStones > 0,
+    availableFrom: getNextMonthStartStr(monthStr),
+    requestedAt: existing?.requested_at || null,
+    paidAt: existing?.paid_at || null,
+    note: existing?.note || '',
+  };
+}
+
+export function requestMonthlyWithdrawal(db, user, monthStr, now = new Date()) {
+  const month = cleanText(monthStr, '提现月份', 10, true);
+  assert(/^\d{4}-\d{2}$/.test(month), '月份格式须为 YYYY-MM');
+  const today = clockParts(now).date;
+  const currentMonth = today.slice(0, 7);
+  assert(month < currentMonth, `${month} 尚未结束，请于下月初（${getNextMonthStartStr(month)}）起申请提现`, 409);
+
+  return withTransaction(db, () => {
+    const existing = db.prepare('SELECT * FROM spirit_withdrawals WHERE user_id = ? AND month = ?').get(user.id, month);
+    if (existing) {
+      return computeUserMonthSettlement(db, user, month, now);
+    }
+    const calc = computeUserMonthSettlement(db, user, month, now);
+    assert(calc.totalStones > 0, `${month} 没有可提现的灵石余额`, 409);
+
+    const id = randomUUID();
+    const ts = now.toISOString();
+    db.prepare(`
+      INSERT INTO spirit_withdrawals(
+        id, user_id, month, work_stones, bonus_stones, total_stones, amount_rmb,
+        status, note, requested_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', '', ?, ?)
+    `).run(id, user.id, month, calc.workStones, calc.bonusStones, calc.totalStones, calc.totalStones, ts, ts);
+
+    writeAuditLog(db, {
+      actorId: user.id,
+      actorName: user.name,
+      action: 'withdrawal.request',
+      targetType: 'spirit_withdrawal',
+      targetId: id,
+      summary: `${user.name} 申请提现 ${month} 灵石：${calc.totalStones} 灵石（¥${calc.totalStones}）`,
+    });
+
+    return computeUserMonthSettlement(db, user, month, now);
+  });
+}
+
+export function markWithdrawalPaid(db, actor, { userId, month, note = '' }, now = new Date()) {
+  const uid = cleanText(userId, '成员', 100, true);
+  const m = cleanText(month, '结算月份', 10, true);
+  assert(/^\d{4}-\d{2}$/.test(m), '月份格式须为 YYYY-MM');
+  const cleanNote = cleanText(note, '发放备注', 200);
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
+  assert(Boolean(user), '成员不存在', 404);
+
+  return withTransaction(db, () => {
+    const ts = now.toISOString();
+    const existing = db.prepare('SELECT * FROM spirit_withdrawals WHERE user_id = ? AND month = ?').get(uid, m);
+    let targetId;
+    let amount;
+    if (existing) {
+      targetId = existing.id;
+      amount = Number(existing.total_stones);
+      db.prepare(`
+        UPDATE spirit_withdrawals SET status = 'paid', paid_by = ?, paid_at = ?, note = ?, updated_at = ?
+        WHERE id = ?
+      `).run(actor.userId || null, ts, cleanNote || existing.note, ts, existing.id);
+    } else {
+      const calc = computeUserMonthSettlement(db, user, m, now);
+      assert(calc.totalStones > 0, `${user.name} 在 ${m} 无可发放灵石`, 409);
+      targetId = randomUUID();
+      amount = calc.totalStones;
+      db.prepare(`
+        INSERT INTO spirit_withdrawals(
+          id, user_id, month, work_stones, bonus_stones, total_stones, amount_rmb,
+          status, note, requested_at, paid_by, paid_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?)
+      `).run(targetId, uid, m, calc.workStones, calc.bonusStones, calc.totalStones, calc.totalStones, cleanNote, ts, actor.userId || null, ts, ts);
+    }
+
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: 'withdrawal.paid',
+      targetType: 'spirit_withdrawal',
+      targetId,
+      summary: `标记已发放 ${user.name} ${m} 灵石提现：${amount} 灵石（¥${amount}）`,
+    });
+
+    return computeUserMonthSettlement(db, user, m, now);
+  });
+}
+
+export function listMonthWithdrawals(db, userIds, monthStr) {
+  if (!userIds.length || !/^\d{4}-\d{2}$/.test(monthStr || '')) return {};
+  const placeholders = userIds.map(() => '?').join(',');
+  const rows = db.prepare(`
+    SELECT w.*, p.name AS paid_by_name
+    FROM spirit_withdrawals w
+    LEFT JOIN users p ON p.id = w.paid_by
+    WHERE w.user_id IN (${placeholders}) AND w.month = ?
+  `).all(...userIds, monthStr);
+  const map = {};
+  for (const r of rows) {
+    map[r.user_id] = {
+      id: r.id,
+      month: r.month,
+      workStones: Number(r.work_stones),
+      bonusStones: Number(r.bonus_stones),
+      totalStones: Number(r.total_stones),
+      amountRmb: Number(r.amount_rmb),
+      status: r.status,
+      note: r.note || '',
+      requestedAt: r.requested_at,
+      paidAt: r.paid_at,
+      paidByName: r.paid_by_name || '',
+    };
+  }
+  return map;
 }
 
 export function buildBaseCompanionStats(db, user, todayNodes = [], now = new Date()) {
@@ -495,8 +681,16 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
     });
   }
 
-  const sumEggs = Math.round((totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
-  const sumRewardRmb = Math.round(totalRewardRaw * 100) / 100;
+  const bonusMonthRow = db.prepare(`
+    SELECT COALESCE(SUM(bonus_eggs), 0) AS total
+    FROM spot_checks
+    WHERE user_id = ? AND date >= ? AND date <= ? AND status IN ('passed', 'excused')
+  `).get(user.id, from, to);
+  const sumWorkEggs = Math.round(totalRewardRaw * 100) / 100;
+  const sumBonusEggs = Math.round(Number(bonusMonthRow?.total || 0) * 100) / 100;
+  const sumEggs = Math.round((sumWorkEggs + sumBonusEggs) * 100) / 100;
+  const sumRewardRmb = sumEggs;
+  const withdrawal = computeUserMonthSettlement(db, user, targetMonth, now);
 
   return {
     month: targetMonth,
@@ -511,9 +705,12 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
       departmentPath: user.department_path || '',
       exemptAttendance: Boolean(user.exempt_attendance),
     },
+    withdrawal,
     summary: {
       unitRmb: displayUnitRmb,
       totalHours: Math.round(totalHours * 100) / 100,
+      workEggs: sumWorkEggs,
+      bonusEggs: sumBonusEggs,
       eggs: sumEggs,
       eggLabel: formatEggCount(sumEggs),
       eggDecimal: sumEggs,
@@ -1082,6 +1279,8 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     totalHours: 0,
     totalEffectiveHours: 0,
     totalRewardRaw: 0,
+    workEggs: 0,
+    bonusEggs: 0,
     networkAnomalies: 0,
     eggs: 0,
     eggLabel: '0',
@@ -1092,6 +1291,19 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     qualifiedDays: 0,
     eggUnitRmb: EGG_UNIT_RMB,
   };
+
+  // Preload spot-check bonus stones in [from, to]
+  const bonusByUser = new Map();
+  if (userIds.length > 0) {
+    const ph = userIds.map(() => '?').join(',');
+    const bRows = db.prepare(`
+      SELECT user_id, COALESCE(SUM(bonus_eggs), 0) AS total
+      FROM spot_checks
+      WHERE user_id IN (${ph}) AND date >= ? AND date <= ? AND status IN ('passed', 'excused')
+      GROUP BY user_id
+    `).all(...userIds, from, to);
+    for (const r of bRows) bonusByUser.set(r.user_id, Math.round(Number(r.total || 0) * 100) / 100);
+  }
 
   for (const user of users) {
     const userWs = ctx.workstationsByUser.get(user.id) || [];
@@ -1190,14 +1402,18 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     uSummary.attendanceRate = finished > 0 ? Math.round(((uSummary.normal + uSummary.late + uSummary.early) / finished) * 1000) / 10 : null;
     uSummary.totalHours = Math.round(uSummary.totalHours * 100) / 100;
     uSummary.qualifiedDays = uSummary.fullDays + uSummary.partialDays;
-    uSummary.eggs = Math.round((uSummary.totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
+    uSummary.workEggs = Math.round(uSummary.totalRewardRaw * 100) / 100;
+    uSummary.bonusEggs = bonusByUser.get(user.id) || 0;
+    uSummary.eggs = Math.round((uSummary.workEggs + uSummary.bonusEggs) * 100) / 100;
     uSummary.eggLabel = formatEggCount(uSummary.eggs);
     uSummary.eggDecimal = uSummary.eggs;
-    uSummary.rewardRmb = Math.round(uSummary.totalRewardRaw * 100) / 100;
+    uSummary.rewardRmb = uSummary.eggs;
 
     totals.totalHours += uSummary.totalHours;
     totals.totalEffectiveHours += uSummary.totalEffectiveHours;
     totals.totalRewardRaw += uSummary.totalRewardRaw;
+    totals.workEggs += uSummary.workEggs;
+    totals.bonusEggs += uSummary.bonusEggs;
     totals.fullDays += uSummary.fullDays;
     totals.partialDays += uSummary.partialDays;
     totals.qualifiedDays += uSummary.qualifiedDays;
@@ -1211,10 +1427,12 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
   const totalFinished = totals.normal + totals.late + totals.early + totals.missing;
   totals.attendanceRate = totalFinished > 0 ? Math.round(((totals.normal + totals.late + totals.early) / totalFinished) * 1000) / 10 : null;
   totals.totalHours = Math.round(totals.totalHours * 100) / 100;
-  totals.eggs = Math.round((totals.totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
+  totals.workEggs = Math.round(totals.workEggs * 100) / 100;
+  totals.bonusEggs = Math.round(totals.bonusEggs * 100) / 100;
+  totals.eggs = Math.round((totals.workEggs + totals.bonusEggs) * 100) / 100;
   totals.eggLabel = formatEggCount(totals.eggs);
   totals.eggDecimal = totals.eggs;
-  totals.rewardRmb = Math.round(totals.totalRewardRaw * 100) / 100;
+  totals.rewardRmb = totals.eggs;
 
   const priority = { missing: 0, late: 1, early: 2, normal: 3 };
   anomalies.sort((a, b) => b.date.localeCompare(a.date) || (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || a.userName.localeCompare(b.userName, 'zh-CN'));
@@ -1362,9 +1580,9 @@ export function formatReportCsv(report) {
 
 export function formatEggsCsv(report) {
   const header = [
-    '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位', '主基地单价(元/颗)',
-    '统计区间', '累计工时(小时)', '网络异常次数', '满8小时天数(1颗)', '超过2小时按比例天数',
-    '有效得灵石天数', '累计灵石(颗)', '折合兑换金额(元)',
+    '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位', '主基地满8h上限(灵石/天)',
+    '统计区间', '累计工时(小时)', '网络异常次数', '满8小时天数', '超过2小时按比例天数',
+    '有效得灵石天数', '工时灵石', '签到彩蛋灵石', '合计灵石(1灵石=1元)', '可提现金额(元)',
   ];
   const rangeLabel = `${report.from} ~ ${report.to}`;
   const rows = [header];
@@ -1383,6 +1601,8 @@ export function formatEggsCsv(report) {
       u.fullDays,
       u.partialDays,
       u.qualifiedDays,
+      Number(u.workEggs || 0).toFixed(2),
+      Number(u.bonusEggs || 0).toFixed(2),
       u.eggDecimal.toFixed(2),
       u.rewardRmb.toFixed(2),
     ]);
@@ -1395,6 +1615,8 @@ export function formatEggsCsv(report) {
     report.totals.fullDays,
     report.totals.partialDays,
     report.totals.qualifiedDays,
+    Number(report.totals.workEggs || 0).toFixed(2),
+    Number(report.totals.bonusEggs || 0).toFixed(2),
     report.totals.eggDecimal.toFixed(2),
     report.totals.rewardRmb.toFixed(2),
   ]);

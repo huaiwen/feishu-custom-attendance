@@ -4,7 +4,7 @@ import { assert, cleanNumber, cleanText } from './errors.mjs';
 import { clockParts, evaluateLocation, timeToMinutes } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
 
-export const SPOT_CHECK_BONUS_EGGS = 0.05;
+export const SPOT_CHECK_BONUS_EGGS = 1;
 
 export function computeUserTrustProfile(db, userId, now = new Date()) {
   const today = clockParts(now).date;
@@ -252,10 +252,10 @@ export function buildSpotCheckCard(config, sc) {
     `日期：${sc.date}`,
     `基地工位：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
     passed
-      ? `确认在位！距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}${Number(sc.bonus_eggs || 0) > 0 ? `\n🎁 顺手领到 +${Number(sc.bonus_eggs)} 颗彩蛋灵石` : ''}`
+      ? `确认在位！距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}${Number(sc.bonus_eggs || 0) > 0 ? `\n🎁 顺手领到 +${Number(sc.bonus_eggs)} 灵石（= ¥${Number(sc.bonus_eggs)}）` : ''}`
       : missed
         ? `截止 ${deadline} 未确认，彩蛋溜走了（若当时临时外出请向组长说明）。`
-        : `在工位认真干活吗？请在 ${deadline} 前点一下定位确认，顺手领 +${SPOT_CHECK_BONUS_EGGS} 颗彩蛋灵石！`,
+        : `在工位认真干活吗？请在 ${deadline} 前点一下定位确认，顺手领 +${SPOT_CHECK_BONUS_EGGS} 灵石！`,
   ];
 
   const targetUrl = `${config.baseUrl}/#spotcheck=${encodeURIComponent(sc.id)}`;

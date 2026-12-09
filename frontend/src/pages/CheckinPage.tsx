@@ -37,6 +37,20 @@ interface TodayPayload {
   nodes: AttendanceNode[];
   eggSummary?: {
     unitRmb: number;
+    nextWithdrawDate?: string;
+    prevMonthWithdrawal?: {
+      id: string | null;
+      month: string;
+      workStones: number;
+      bonusStones: number;
+      totalStones: number;
+      amountRmb: number;
+      status: 'none' | 'accruing' | 'available' | 'requested' | 'paid';
+      canRequest: boolean;
+      availableFrom: string;
+      requestedAt: string | null;
+      paidAt: string | null;
+    };
     today: {
       hours: number;
       ongoingHours: number;
@@ -75,6 +89,7 @@ interface TodayPayload {
       from: string;
       to: string;
       totalHours: number;
+      workEggs?: number;
       eggs: number;
       eggLabel: string;
       eggDecimal: number;
@@ -121,6 +136,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   const [useCoupon, setUseCoupon] = useState(false);
   const [submittingAppeal, setSubmittingAppeal] = useState(false);
   const [savingFocus, setSavingFocus] = useState(false);
+  const [requestingWithdraw, setRequestingWithdraw] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -278,7 +294,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       const res = await api<{ spotCheck: any }>(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
       const sc = res.spotCheck;
       if (Number(sc?.bonusEggs || 0) > 0) {
-        onToast(`✨ 确认在位！顺手领到 +${sc.bonusEggs} 颗彩蛋灵石`, 'success');
+        onToast(`✨ 确认在位！顺手领到 +${sc.bonusEggs} 灵石（= ¥${sc.bonusEggs}）`, 'success');
       } else {
         onToast('在位确认已提交', 'success');
       }
@@ -287,6 +303,20 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       onToast(e.message || '抽查确认失败', 'error');
     } finally {
       setConfirmingSpotId('');
+    }
+  };
+
+  const handleRequestWithdrawal = async (month: string) => {
+    if (boot.session.previewing || requestingWithdraw) return;
+    setRequestingWithdraw(true);
+    try {
+      const res = await api<{ withdrawal: any }>('/api/withdrawals/request', { month });
+      onToast(`已提交 ${month} 提现申请（${res.withdrawal.totalStones} 灵石 = ¥${res.withdrawal.amountRmb}），等待发放`, 'success');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '提交提现申请失败', 'error');
+    } finally {
+      setRequestingWithdraw(false);
     }
   };
 
@@ -380,7 +410,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                     <span>签到彩蛋 · 你没溜吧？（{formatShanghaiTime(sc.expiresAt)} 前确认）</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
-                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''} · 在工位点一下确认，顺手领 +0.05 颗彩蛋灵石
+                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''} · 在工位点一下确认，顺手领 +1 灵石
                   </div>
                 </div>
                 <button
@@ -655,30 +685,64 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       {data.eggSummary && !data.user.exemptAttendance && (
         <div className="ud-card" style={{ marginBottom: 14 }}>
           <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14 }}>
                 <Gem size={16} color="var(--purple-ink)" />
                 <span>本月灵石账本（{data.eggSummary.month.month}）</span>
               </div>
-              <span className="ud-tag purple">¥{data.eggSummary.unitRmb} / 颗</span>
+              <span className="ud-tag purple">1 灵石 = 1 元 · 满8h得{data.eggSummary.unitRmb}灵石</span>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-sidebar)' }}>
-                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>本月累计灵石</div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: 'var(--purple-ink)', marginTop: 2, display: 'flex', alignItems: 'baseline', gap: 4 }}>
-                  <Gem size={16} style={{ alignSelf: 'center' }} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 14px', borderRadius: 10, background: 'var(--bg-sidebar)', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>本月已攒灵石（下月初可提现）</div>
+                <div className="tabular" style={{ fontSize: 26, fontWeight: 700, color: 'var(--purple-ink)', marginTop: 2, display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                  <Gem size={18} style={{ alignSelf: 'center' }} />
                   <span>{data.eggSummary.month.eggLabel}</span>
-                  <span style={{ fontSize: 13, fontWeight: 500 }}>颗</span>
+                  <span style={{ fontSize: 13, fontWeight: 500 }}>灵石</span>
+                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--green-ink)' }}>
+                    （= ¥{data.eggSummary.month.rewardRmb.toFixed(data.eggSummary.month.rewardRmb % 1 === 0 ? 0 : 2)}）
+                  </span>
                 </div>
               </div>
-              <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-sidebar)' }}>
-                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>折合兑换金额</div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: 'var(--green-ink)', marginTop: 2 }}>
-                  ¥{data.eggSummary.month.rewardRmb.toFixed(data.eggSummary.month.rewardRmb % 1 === 0 ? 0 : 2)}
+              <div style={{ textAlign: 'right', fontSize: 11, color: 'var(--ink-secondary)' }}>
+                <div>提现开放日</div>
+                <div className="tabular" style={{ fontWeight: 600, color: 'var(--ink-primary)', marginTop: 2 }}>
+                  {data.eggSummary.nextWithdrawDate || '下月 1 日'}
                 </div>
               </div>
             </div>
+
+            {/* Previous Month Cash-Out Banner */}
+            {data.eggSummary.prevMonthWithdrawal && data.eggSummary.prevMonthWithdrawal.totalStones > 0 && (() => {
+              const pw = data.eggSummary.prevMonthWithdrawal;
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', padding: '10px 12px', borderRadius: 8, background: pw.status === 'paid' ? 'var(--green-bg)' : 'var(--blue-bg)', border: `1px solid ${pw.status === 'paid' ? 'rgba(46,161,33,0.25)' : 'rgba(51,112,255,0.22)'}` }}>
+                  <div style={{ fontSize: 12 }}>
+                    <strong style={{ color: pw.status === 'paid' ? 'var(--green-ink)' : 'var(--lark-blue)' }}>
+                      上月（{pw.month}）{pw.totalStones} 灵石（¥{pw.amountRmb}）
+                    </strong>
+                    <span style={{ color: 'var(--ink-secondary)', marginLeft: 6 }}>
+                      {pw.status === 'paid' ? '已发放完成' : pw.status === 'requested' ? '提现申请已提交，待发放' : '已可提现'}
+                    </span>
+                  </div>
+                  {pw.canRequest ? (
+                    <button
+                      type="button"
+                      className="ud-btn primary sm"
+                      disabled={requestingWithdraw}
+                      onClick={() => handleRequestWithdrawal(pw.month)}
+                    >
+                      {requestingWithdraw ? '提交中…' : '申请提现'}
+                    </button>
+                  ) : (
+                    <span className={`ud-tag ${pw.status === 'paid' ? 'green' : 'blue'}`}>
+                      {pw.status === 'paid' ? '已发放' : '待发放'}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Today's Spirit Stone Charging Ring & Almost-There Nudge */}
             {(() => {
@@ -723,17 +787,17 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                         )}
                       </span>
                       <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: td.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>
-                        {td.eggs > 0 ? `${td.eggLabel} 颗（¥${td.rewardRmb}）` : '0 颗'}
+                        {td.eggs > 0 ? `${td.eggLabel} 灵石` : '0 灵石'}
                       </span>
                     </div>
                     <div style={{ fontSize: 12, fontWeight: 500, color: td.stage === 'full' ? 'var(--green-ink)' : 'var(--purple-ink)', marginTop: 5, lineHeight: 1.45 }}>
-                      {td.hint || '超过 2h 按时长比例折算，满 8h 聚满 1 颗'}
+                      {td.hint || `超过 2h 按时长比例折算，满 8h 得 ${data.eggSummary.unitRmb} 灵石`}
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--ink-tertiary)', marginTop: 6 }} className="tabular">
                       <span>0h</span>
                       <span style={{ color: (td.projectedHours ?? td.hours) > 2 ? 'var(--purple-ink)' : undefined }}>2h 起算</span>
-                      <span style={{ color: (td.projectedHours ?? td.hours) >= 4 ? 'var(--purple-ink)' : undefined }}>4h 半颗</span>
-                      <span style={{ color: (td.projectedHours ?? td.hours) >= 8 ? 'var(--green-ink)' : undefined }}>8h 满颗(¥{data.eggSummary.unitRmb})</span>
+                      <span style={{ color: (td.projectedHours ?? td.hours) >= 4 ? 'var(--purple-ink)' : undefined }}>4h ({data.eggSummary.unitRmb / 2})</span>
+                      <span style={{ color: (td.projectedHours ?? td.hours) >= 8 ? 'var(--green-ink)' : undefined }}>8h ({data.eggSummary.unitRmb}灵石)</span>
                     </div>
                   </div>
                 </div>
@@ -741,10 +805,10 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             })()}
 
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
-              <span className="ud-tag green">满8h(1颗) ×{data.eggSummary.month.fullDays}</span>
-              <span className="ud-tag purple">比例折算(&gt;2h) ×{data.eggSummary.month.partialDays}</span>
+              <span className="ud-tag green">满8h ×{data.eggSummary.month.fullDays}天</span>
+              <span className="ud-tag purple">比例(&gt;2h) ×{data.eggSummary.month.partialDays}天</span>
               {(data.eggSummary.month.bonusEggs || 0) > 0 && (
-                <span className="ud-tag amber">签到彩蛋 +{data.eggSummary.month.bonusEggs}颗</span>
+                <span className="ud-tag amber">签到彩蛋 +{data.eggSummary.month.bonusEggs}灵石</span>
               )}
               <span style={{ marginLeft: 'auto', color: 'var(--ink-secondary)' }} className="tabular">
                 本月共 {data.eggSummary.month.totalHours}h

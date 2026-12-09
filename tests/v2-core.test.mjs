@@ -10,6 +10,7 @@ import {
   submitPunch, createCorrectionRequest, reviewCorrectionRequest,
   adminDirectCorrect, buildAttendanceReport, formatReportCsv,
   computeDayEggStats, effectiveHoursToEggStats, buildUserEggSummary,
+  requestMonthlyWithdrawal, markWithdrawalPaid,
 } from '../src/services/attendance.mjs';
 import { applyDirectorySync } from '../src/services/feishu-api.mjs';
 import { createReminderService } from '../src/services/reminders.mjs';
@@ -278,36 +279,36 @@ test('请假审批自动免登 + 未匹配成员审批不再静默丢弃且同�
   assert.equal(sendAttempts, 1);
 });
 
-test('每日累计工时与灵石兑换核算：满8h=1颗，按基地单价加权，超过2h等比例，抽查作废段自动扣除', () => {
+test('每日累计工时与灵石核算（1灵石=1元）：满8h拿满基地日上限，超过2h等比例，抽查作废段自动扣除', () => {
   const makePair = (seg, inTime, outTime, eggUnitRmb = 50) => ([
     { segmentIndex: seg, kind: 'in', eggUnitRmb, record: { punchedAt: `2026-12-09T${inTime}:00+08:00` } },
     { segmentIndex: seg, kind: 'out', eggUnitRmb, record: { punchedAt: `2026-12-09T${outTime}:00+08:00` } },
   ]);
 
-  // 8.0h and 9.5h both cap at 1 full stone (¥50)
+  // 8.0h and 9.5h both cap at 50 Spirit Stones (= ¥50)
   const fullDay = computeDayEggStats([...makePair(0, '08:30', '12:30'), ...makePair(1, '14:00', '18:00')], { date: '2026-12-09' });
   assert.equal(fullDay.hours, 8);
-  assert.equal(fullDay.eggs, 1);
-  assert.equal(fullDay.eggLabel, '1');
+  assert.equal(fullDay.eggs, 50);
+  assert.equal(fullDay.eggLabel, '50');
   assert.equal(fullDay.rewardRmb, 50);
 
   const overDay = computeDayEggStats([...makePair(0, '08:00', '12:30'), ...makePair(1, '14:00', '19:00')], { date: '2026-12-09' });
   assert.equal(overDay.hours, 9.5);
-  assert.equal(overDay.eggs, 1);
+  assert.equal(overDay.eggs, 50);
   assert.equal(overDay.rewardRmb, 50);
 
-  // Per-base pricing: 4h @ ¥50 (IMU) + 4h @ ¥100 (纪委) = 1.0 stone = ¥75.00
+  // Per-base pricing: 4h @ 50 (IMU) + 4h @ 100 (纪委) = 75 Spirit Stones (= ¥75)
   const multiBaseDay = computeDayEggStats(
     [...makePair(0, '08:30', '12:30', 50), ...makePair(1, '14:00', '18:00', 100)],
     { date: '2026-12-09' },
   );
   assert.equal(multiBaseDay.hours, 8);
-  assert.equal(multiBaseDay.eggs, 1);
+  assert.equal(multiBaseDay.eggs, 75);
   assert.equal(multiBaseDay.rewardRmb, 75);
 
-  // Single high-value base: 4h @ ¥100 = 0.5 stone = ¥50
+  // Single high-value base: 4h @ 100 = 50 Spirit Stones (= ¥50)
   const jwHalfDay = computeDayEggStats(makePair(1, '14:00', '18:00', 100), { date: '2026-12-09' });
-  assert.equal(jwHalfDay.eggs, 0.5);
+  assert.equal(jwHalfDay.eggs, 50);
   assert.equal(jwHalfDay.rewardRmb, 50);
 
   // Voided spot-check segment is excluded from Spirit Stones
@@ -320,38 +321,38 @@ test('每日累计工时与灵石兑换核算：满8h=1颗，按基地单价加�
     { date: '2026-12-09', voidedSegs: voidedSet },
   );
   assert.equal(afterVoid.hours, 4);
-  assert.equal(afterVoid.eggs, 0.5);
+  assert.equal(afterVoid.eggs, 50);
   assert.equal(afterVoid.rewardRmb, 50);
 
-  // 6.0h -> 6/8 = 0.75 stone = ¥37.50
+  // 6.0h -> 37.5 Spirit Stones (= ¥37.50)
   const sixDay = computeDayEggStats([...makePair(0, '09:00', '12:00'), ...makePair(1, '14:30', '17:30')], { date: '2026-12-09' });
   assert.equal(sixDay.hours, 6);
-  assert.equal(sixDay.eggs, 0.75);
-  assert.equal(sixDay.eggLabel, '0.75');
+  assert.equal(sixDay.eggs, 37.5);
+  assert.equal(sixDay.eggLabel, '37.5');
   assert.equal(sixDay.rewardRmb, 37.5);
 
-  // 4.0h -> 4/8 = 0.5 stone = ¥25.00
+  // 4.0h -> 25 Spirit Stones (= ¥25)
   const fourDay = computeDayEggStats(makePair(1, '14:00', '18:00'), { date: '2026-12-09' });
   assert.equal(fourDay.hours, 4);
-  assert.equal(fourDay.eggs, 0.5);
-  assert.equal(fourDay.eggLabel, '0.5');
+  assert.equal(fourDay.eggs, 25);
+  assert.equal(fourDay.eggLabel, '25');
   assert.equal(fourDay.rewardRmb, 25);
 
-  // 2.4h (> 2h) -> 2.4/8 = 0.3 stone = ¥15.00
+  // 2.4h (> 2h) -> 15 Spirit Stones (= ¥15)
   const over2Day = computeDayEggStats(makePair(0, '09:00', '11:24'), { date: '2026-12-09' });
   assert.equal(over2Day.hours, 2.4);
-  assert.equal(over2Day.eggs, 0.3);
+  assert.equal(over2Day.eggs, 15);
   assert.equal(over2Day.rewardRmb, 15);
 
-  // Exactly 2.0h (<= 2h) -> 0 stones, ¥0
+  // Exactly 2.0h (<= 2h) -> 0 Spirit Stones, ¥0
   const exact2Day = computeDayEggStats(makePair(0, '09:00', '11:00'), { date: '2026-12-09' });
   assert.equal(exact2Day.hours, 2);
   assert.equal(exact2Day.eggs, 0);
   assert.equal(exact2Day.rewardRmb, 0);
 
-  // Sum effective hours cleanly across month
+  // Sum effective hours cleanly across month (1:1 Spirit Stones = RMB)
   const sum = effectiveHoursToEggStats(fullDay.effectiveHours + sixDay.effectiveHours + fourDay.effectiveHours);
-  assert.equal(sum.eggs, 2.25);
+  assert.equal(sum.eggs, 112.5);
   assert.equal(sum.rewardRmb, 112.5);
 });
 
@@ -513,7 +514,20 @@ test('连续签到满5天自动发忘签补救卡（幂等）、签到彩蛋奖�
     networkType: 'wifi',
     now: new Date('2026-12-04T10:02:00+08:00'),
   });
-  assert.equal(scDone.bonusEggs, 0.05);
+  assert.equal(scDone.bonusEggs, 1);
+
+  // 3b. Monthly withdrawal: current month blocked until next month 1st; completed previous month (2026-11) can request & be marked paid
+  assert.throws(
+    () => requestMonthlyWithdrawal(db, stu, '2026-12', new Date('2026-12-04T19:00:00+08:00')),
+    /尚未结束/,
+  );
+  const wReq = requestMonthlyWithdrawal(db, stu, '2026-11', new Date('2026-12-04T19:00:00+08:00'));
+  assert.equal(wReq.status, 'requested');
+  assert.ok(wReq.totalStones > 0);
+  assert.equal(wReq.amountRmb, wReq.totalStones);
+
+  const wPaid = markWithdrawalPaid(db, actor, { userId: stu.id, month: '2026-11', note: '已微信转账' }, new Date('2026-12-05T10:00:00+08:00'));
+  assert.equal(wPaid.status, 'paid');
 
   // 4. Adaptive trust profile: 5 clean days -> high trust (0.35x); network anomaly -> watch (1.8x)
   const highTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-04T19:00:00+08:00'));

@@ -415,3 +415,22 @@ CREATE TABLE IF NOT EXISTS streak_rewards (
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, anchor_date, milestone_days)
 );
+
+CREATE TABLE IF NOT EXISTS spirit_withdrawals (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  month TEXT NOT NULL,
+  work_stones REAL NOT NULL DEFAULT 0,
+  bonus_stones REAL NOT NULL DEFAULT 0,
+  total_stones REAL NOT NULL DEFAULT 0,
+  amount_rmb REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'requested', -- requested | paid
+  note TEXT NOT NULL DEFAULT '',
+  requested_at TEXT NOT NULL,
+  paid_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  paid_at TEXT,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, month)
+);
+
+CREATE INDEX IF NOT EXISTS idx_withdrawals_month ON spirit_withdrawals(month, status);

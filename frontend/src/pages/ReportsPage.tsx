@@ -31,6 +31,8 @@ export function ReportsPage({ boot, onToast }: Props) {
   const [calendarUsers, setCalendarUsers] = useState<Array<{ id: string; name: string; departmentPath?: string }>>([]);
   const [calendarReloadKey, setCalendarReloadKey] = useState(0);
   const [report, setReport] = useState<any>(null);
+  const [withdrawals, setWithdrawals] = useState<Record<string, any>>({});
+  const [payingUserId, setPayingUserId] = useState('');
   const [loading, setLoading] = useState(true);
 
   // Inline correction appeal drawer from report row
@@ -59,11 +61,19 @@ export function ReportsPage({ boot, onToast }: Props) {
     return q.toString();
   };
 
+  const isSingleMonth = from.slice(0, 7) === to.slice(0, 7);
+  const activeMonth = isSingleMonth ? from.slice(0, 7) : '';
+  const isCompletedMonth = Boolean(activeMonth && activeMonth < boot.today.slice(0, 7));
+
   const load = async () => {
     setLoading(true);
     try {
-      const res = await api(`/api/reports?${buildQuery()}`);
+      const [res, wRes] = await Promise.all([
+        api(`/api/reports?${buildQuery()}`),
+        isSingleMonth ? api<{ withdrawals: Record<string, any> }>(`/api/withdrawals?month=${encodeURIComponent(activeMonth)}`).catch(() => ({ withdrawals: {} })) : Promise.resolve({ withdrawals: {} }),
+      ]);
       setReport(res);
+      setWithdrawals(wRes.withdrawals || {});
     } catch (e: any) {
       onToast(e.message || '生成签到报告失败', 'error');
     } finally {
@@ -73,7 +83,7 @@ export function ReportsPage({ boot, onToast }: Props) {
 
   useEffect(() => { load(); }, [from, to, groupId, locationId, status]);
 
-  const setPreset = (kind: 'today' | 'week' | 'month' | '30d') => {
+  const setPreset = (kind: 'today' | 'week' | 'month' | 'prevMonth' | '30d') => {
     const t = boot.today;
     if (kind === 'today') { setFrom(t); setTo(t); }
     else if (kind === 'week') {
@@ -83,9 +93,41 @@ export function ReportsPage({ boot, onToast }: Props) {
     } else if (kind === 'month') {
       setFrom(`${t.slice(0, 7)}-01`);
       setTo(t);
+    } else if (kind === 'prevMonth') {
+      const [y, m] = t.slice(0, 7).split('-').map(Number);
+      const first = new Date(Date.UTC(y, m - 2, 1));
+      const last = new Date(Date.UTC(y, m - 1, 0));
+      setFrom(first.toISOString().slice(0, 10));
+      setTo(last.toISOString().slice(0, 10));
     } else {
       setFrom(addDaysIso(t, -29));
       setTo(t);
+    }
+  };
+
+  const handleMarkPaid = async (userId: string, userName: string, amount: number) => {
+    if (!activeMonth || payingUserId) return;
+    if (!confirm(`确认已向 ${userName} 发放 ${activeMonth} 灵石提现 ¥${amount}？`)) return;
+    setPayingUserId(userId);
+    try {
+      await api('/api/withdrawals/mark-paid', { userId, month: activeMonth });
+      onToast(`已标记 ${userName}（${activeMonth}）为已发放`, 'success');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '操作失败', 'error');
+    } finally {
+      setPayingUserId('');
+    }
+  };
+
+  const handleSelfWithdraw = async () => {
+    if (!activeMonth) return;
+    try {
+      await api('/api/withdrawals/request', { month: activeMonth });
+      onToast(`已提交 ${activeMonth} 灵石提现申请`, 'success');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '申请提现失败', 'error');
     }
   };
 
@@ -121,7 +163,7 @@ export function ReportsPage({ boot, onToast }: Props) {
           📅 {isManager ? '个人月历' : '月度日历'}
         </button>
         <button className={`ud-tab ${subTab === 'eggs' ? 'active' : ''}`} onClick={() => setSubTab('eggs')}>
-          <Gem size={13} style={{ marginRight: 4, verticalAlign: -2 }} />灵石兑换结算（{report?.totals?.eggLabel ?? 0} 颗 · ¥{Number(report?.totals?.rewardRmb || 0).toFixed(0)}）
+          <Gem size={13} style={{ marginRight: 4, verticalAlign: -2 }} />灵石提现结算（{report?.totals?.eggLabel ?? 0} 灵石）
         </button>
         <button className={`ud-tab ${subTab === 'anomalies' ? 'active' : ''}`} onClick={() => setSubTab('anomalies')}>
           未签到与异常明细（{report?.anomalies?.length ?? 0}）
@@ -162,6 +204,7 @@ export function ReportsPage({ boot, onToast }: Props) {
             <button className="ud-btn sm" onClick={() => setPreset('today')}>今日</button>
             <button className="ud-btn sm" onClick={() => setPreset('week')}>本周</button>
             <button className="ud-btn sm" onClick={() => setPreset('month')}>本月</button>
+            <button className="ud-btn sm" onClick={() => setPreset('prevMonth')}>上月</button>
             <button className="ud-btn sm" onClick={() => setPreset('30d')}>近30天</button>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -215,13 +258,13 @@ export function ReportsPage({ boot, onToast }: Props) {
         <div className="ud-kpi-grid">
           <div className="ud-kpi">
             <div className="ud-kpi-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Gem size={13} color="var(--purple-ink)" />累计灵石 / 折合兑换
+              <Gem size={13} color="var(--purple-ink)" />累计灵石（1灵石=1元）
             </div>
             <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>
-              {report.totals.eggLabel} 颗
+              {report.totals.eggLabel} 灵石
             </div>
             <div className="ud-kpi-sub tabular">
-              约 ¥{Number(report.totals.rewardRmb || 0).toFixed(2)} · 累计 {report.totals.totalHours}h
+              = ¥{Number(report.totals.rewardRmb || 0).toFixed(2)} · 累计 {report.totals.totalHours}h
             </div>
           </div>
           <div className="ud-kpi">
@@ -260,25 +303,27 @@ export function ReportsPage({ boot, onToast }: Props) {
         ) : subTab === 'eggs' ? (
           <div>
             <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-              <span>核算规则：当日在工位累计满 <strong>8 小时 = 1 颗灵石</strong>（按所属基地单价折算）；超过 <strong>2 小时</strong>按时长等比例换算；不超过 2 小时不计。</span>
+              <span>核算规则：<strong>1 灵石 = 1 元</strong>，下个月初开放提现。当日累计满 8h 拿满基地日上限（如内大 50、纪委 100），超过 2h 按比例折算，≤ 2h 不计；签到彩蛋确认在位额外 +1 灵石。</span>
             </div>
             <div className="ud-table-wrap">
               <table className="ud-table">
                 <thead>
                   <tr>
                     <th>成员 / 身份</th>
-                    <th>主基地与单价</th>
+                    <th>主基地日上限</th>
                     <th>累计工时</th>
-                    <th>满 8h（1颗）</th>
-                    <th>比例折算（&gt;2h）</th>
-                    <th>累计灵石</th>
-                    <th>折合兑换金额</th>
+                    <th>满 8h / 比例天数</th>
+                    <th>工时 + 彩蛋灵石</th>
+                    <th>合计可提现（1灵石=1元）</th>
+                    {isSingleMonth && <th>提现 / 发放状态</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {[...report.byUser]
                     .sort((a: any, b: any) => (b.eggs || 0) - (a.eggs || 0) || b.totalHours - a.totalHours || a.name.localeCompare(b.name, 'zh-CN'))
-                    .map((u: any) => (
+                    .map((u: any) => {
+                      const w = withdrawals[u.userId];
+                      return (
                       <tr key={u.userId}>
                         <td>
                           <strong>{u.name}</strong> {u.exemptAttendance && <span className="ud-tag purple">免签</span>}
@@ -290,33 +335,90 @@ export function ReportsPage({ boot, onToast }: Props) {
                         <td>
                           <div style={{ fontSize: 12, fontWeight: 500 }}>
                             {u.primaryLocationName || '—'}
-                            <span className="ud-tag purple tabular" style={{ marginLeft: 6, fontSize: 10 }}>¥{u.primaryEggUnitRmb ?? 50}/颗</span>
+                            <span className="ud-tag purple tabular" style={{ marginLeft: 6, fontSize: 10 }}>{u.primaryEggUnitRmb ?? 50}/天</span>
                           </div>
                           <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.primaryWorkstationLabel || ''}</div>
                         </td>
                         <td className="tabular">{u.totalHours.toFixed(1)} h</td>
-                        <td className="tabular" style={{ color: u.fullDays ? 'var(--green-ink)' : 'var(--ink-tertiary)', fontWeight: u.fullDays ? 600 : 400 }}>{u.fullDays} 天</td>
-                        <td className="tabular" style={{ color: u.partialDays ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>{u.partialDays} 天</td>
+                        <td className="tabular">
+                          <span style={{ color: u.fullDays ? 'var(--green-ink)' : 'var(--ink-tertiary)', fontWeight: u.fullDays ? 600 : 400 }}>{u.fullDays}</span>
+                          {' / '}
+                          <span style={{ color: u.partialDays ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>{u.partialDays}</span>
+                          <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}> 天</span>
+                        </td>
+                        <td className="tabular" style={{ fontSize: 12 }}>
+                          <span>{Number(u.workEggs ?? u.eggs ?? 0).toFixed(Number(u.workEggs ?? 0) % 1 === 0 ? 0 : 2)}</span>
+                          {Number(u.bonusEggs || 0) > 0 && (
+                            <span className="ud-tag amber" style={{ marginLeft: 4 }}>+{u.bonusEggs}</span>
+                          )}
+                        </td>
                         <td className="tabular">
                           <strong style={{ color: u.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Gem size={12} />{u.eggLabel} 颗
+                            <Gem size={12} />{u.eggLabel} 灵石
                           </strong>
+                          <span style={{ marginLeft: 6, fontSize: 12, color: u.rewardRmb > 0 ? 'var(--green-ink)' : 'var(--ink-tertiary)' }}>
+                            ¥{Number(u.rewardRmb || 0).toFixed(u.rewardRmb % 1 === 0 ? 0 : 2)}
+                          </span>
                         </td>
-                        <td className="tabular">
-                          <strong style={{ color: u.rewardRmb > 0 ? 'var(--green-ink)' : 'var(--ink-tertiary)' }}>
-                            ¥{Number(u.rewardRmb || 0).toFixed(2)}
-                          </strong>
-                        </td>
+                        {isSingleMonth && (
+                          <td>
+                            {w?.status === 'paid' ? (
+                              <span className="ud-tag green">已发放</span>
+                            ) : w?.status === 'requested' ? (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span className="ud-tag blue">已申请提现</span>
+                                {isManager && !boot.session.previewing && (
+                                  <button
+                                    type="button"
+                                    className="ud-btn text sm"
+                                    disabled={payingUserId === u.userId}
+                                    onClick={() => handleMarkPaid(u.userId, u.name, u.rewardRmb)}
+                                  >
+                                    标记已发放
+                                  </button>
+                                )}
+                              </div>
+                            ) : !isCompletedMonth ? (
+                              <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>下月初可提现</span>
+                            ) : u.rewardRmb <= 0 ? (
+                              <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>—</span>
+                            ) : (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                {u.userId === boot.session.userId && !boot.session.previewing && (
+                                  <button type="button" className="ud-btn sm primary" onClick={handleSelfWithdraw}>
+                                    申请提现
+                                  </button>
+                                )}
+                                {isManager && !boot.session.previewing && (
+                                  <button
+                                    type="button"
+                                    className="ud-btn text sm"
+                                    disabled={payingUserId === u.userId}
+                                    onClick={() => handleMarkPaid(u.userId, u.name, u.rewardRmb)}
+                                  >
+                                    直接标记发放
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        )}
                       </tr>
-                    ))}
+                    );
+                    })}
                   {report.byUser.length > 0 && (
                     <tr style={{ background: 'var(--bg-sidebar)', fontWeight: 600 }}>
                       <td colSpan={2}>合计（{report.byUser.length} 人）</td>
                       <td className="tabular">{report.totals.totalHours.toFixed(1)} h</td>
-                      <td className="tabular">{report.totals.fullDays} 天</td>
-                      <td className="tabular">{report.totals.partialDays} 天</td>
-                      <td className="tabular" style={{ color: 'var(--purple-ink)' }}>{report.totals.eggLabel} 颗</td>
-                      <td className="tabular" style={{ color: 'var(--green-ink)' }}>¥{Number(report.totals.rewardRmb || 0).toFixed(2)}</td>
+                      <td className="tabular">{report.totals.fullDays} / {report.totals.partialDays} 天</td>
+                      <td className="tabular">
+                        {Number(report.totals.workEggs ?? 0).toFixed(Number(report.totals.workEggs ?? 0) % 1 === 0 ? 0 : 2)}
+                        {Number(report.totals.bonusEggs || 0) > 0 && ` + ${report.totals.bonusEggs}`}
+                      </td>
+                      <td className="tabular" style={{ color: 'var(--purple-ink)' }}>
+                        {report.totals.eggLabel} 灵石（¥{Number(report.totals.rewardRmb || 0).toFixed(2)}）
+                      </td>
+                      {isSingleMonth && <td />}
                     </tr>
                   )}
                 </tbody>
@@ -488,8 +590,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                     <td className="tabular"><strong>{u.attendanceRate !== null ? `${u.attendanceRate}%` : '—'}</strong></td>
                     <td className="tabular">
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <strong style={{ color: 'var(--purple-ink)', display: 'inline-flex', alignItems: 'center', gap: 2 }}><Gem size={12} />{u.eggLabel} 颗</strong>
-                        <span style={{ color: 'var(--green-ink)', fontSize: 12 }}>¥{Number(u.rewardRmb || 0).toFixed(0)}</span>
+                        <strong style={{ color: 'var(--purple-ink)', display: 'inline-flex', alignItems: 'center', gap: 2 }}><Gem size={12} />{u.eggLabel} 灵石</strong>
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.totalHours.toFixed(1)} h</div>
                     </td>

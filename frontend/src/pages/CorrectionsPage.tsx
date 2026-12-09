@@ -209,7 +209,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                         <span className={`ud-tag ${st.tone}`}>{st.label}</span>
                         {sc.bonusEggs > 0 && (
                           <div style={{ marginTop: 3, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            <span className="ud-tag purple">+{sc.bonusEggs} 彩蛋灵石</span>
+                            <span className="ud-tag purple">+{sc.bonusEggs} 灵石</span>
                           </div>
                         )}
                         {sc.respondedAt && (

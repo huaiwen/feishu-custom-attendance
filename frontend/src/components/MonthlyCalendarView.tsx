@@ -131,11 +131,36 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
         <div className="ud-kpi-grid" style={{ marginBottom: 0 }}>
           <div className="ud-kpi">
             <div className="ud-kpi-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Gem size={13} color="var(--purple-ink)" />本月灵石 / 折合兑换
+              <Gem size={13} color="var(--purple-ink)" />本月灵石（1灵石=1元）
             </div>
-            <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>{data.summary.eggLabel} 颗</div>
-            <div className="ud-kpi-sub tabular">
-              约 ¥{Number(data.summary.rewardRmb || 0).toFixed(data.summary.rewardRmb % 1 === 0 ? 0 : 2)}（¥{data.summary.unitRmb}/颗）
+            <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>{data.summary.eggLabel} 灵石</div>
+            <div className="ud-kpi-sub tabular" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span>= ¥{Number(data.summary.rewardRmb || 0).toFixed(data.summary.rewardRmb % 1 === 0 ? 0 : 2)}</span>
+              {data.withdrawal?.status === 'paid' ? (
+                <span className="ud-tag green">已发放</span>
+              ) : data.withdrawal?.status === 'requested' ? (
+                <span className="ud-tag blue">提现待发放</span>
+              ) : data.withdrawal?.canRequest && data.user?.id === boot.session.userId ? (
+                <button
+                  type="button"
+                  className="ud-btn primary sm"
+                  style={{ padding: '1px 8px', height: 22, fontSize: 11 }}
+                  onClick={async () => {
+                    try {
+                      await api('/api/withdrawals/request', { month });
+                      onToast(`已申请提现 ${month} 灵石`, 'success');
+                      const fresh = await api(`/api/reports/calendar?month=${encodeURIComponent(month)}&userId=${encodeURIComponent(selectedUserId)}`);
+                      setData(fresh);
+                    } catch (e: any) {
+                      onToast(e.message || '申请提现失败', 'error');
+                    }
+                  }}
+                >
+                  申请提现
+                </button>
+              ) : (
+                <span>· 下月初可提现</span>
+              )}
             </div>
           </div>
           <div className="ud-kpi">
@@ -310,7 +335,7 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
               )}
               {selectedDay.eggs > 0 && (
                 <span className="ud-tag purple" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Gem size={11} /> {selectedDay.eggLabel} 颗（¥{selectedDay.rewardRmb}）
+                  <Gem size={11} /> {selectedDay.eggLabel} 灵石（¥{selectedDay.rewardRmb}）
                 </span>
               )}
             </div>

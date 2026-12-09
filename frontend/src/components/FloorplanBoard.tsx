@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock, Sparkles, Layers } from 'lucide-react';
 import { formatShanghaiTime } from '../api/client';
 import type { LocationLayout, LayoutCell } from '../types';
 import { Drawer } from './Drawer';
@@ -11,6 +11,7 @@ interface FloorplanBoardProps {
   onBookDesk?: (desk: any) => void;
   onCancelBooking?: (bookingId: string) => void;
   onSaveLayout?: (layout: LocationLayout) => Promise<void>;
+  onOpenBatchCreate?: () => void;
   currentUserId?: string | null;
   isManager?: boolean;
 }
@@ -30,6 +31,7 @@ export function FloorplanBoard({
   onBookDesk,
   onCancelBooking,
   onSaveLayout,
+  onOpenBatchCreate,
   currentUserId,
   isManager = false,
 }: FloorplanBoardProps) {
@@ -43,6 +45,12 @@ export function FloorplanBoard({
   const [lmLabel, setLmLabel] = useState('窗户');
   const [rowSpan, setRowSpan] = useState(1);
   const [colSpan, setColSpan] = useState(1);
+
+  useEffect(() => {
+    setEditing(false);
+    setCellEditor(null);
+    setDraft(board.layout || { cols: 5, rows: 5, cells: [] });
+  }, [board.locationId]);
 
   const activeLayout: LocationLayout | null = editing ? draft : board.layout;
 
@@ -63,6 +71,34 @@ export function FloorplanBoard({
   const startEdit = () => {
     setDraft(board.layout ? JSON.parse(JSON.stringify(board.layout)) : { cols: 5, rows: 5, cells: [] });
     setEditing(true);
+  };
+
+  const autoFillUnplaced = () => {
+    const unplaced = (board.workstations || []).filter((w: any) => !placedDeskIds.has(w.id));
+    if (unplaced.length === 0) return;
+    const cols = Math.max(draft.cols, 4);
+    let rows = draft.rows;
+    const nextCells = [...draft.cells];
+    const used = new Set(occupiedCoords);
+    let idx = 0;
+    for (let r = 0; idx < unplaced.length && r < 16; r++) {
+      if (r >= rows) rows = r + 1;
+      for (let c = 0; idx < unplaced.length && c < cols; c++) {
+        if (used.has(`${r}:${c}`)) continue;
+        const w = unplaced[idx++];
+        nextCells.push({
+          id: `desk-auto-${w.id}`,
+          row: r,
+          col: c,
+          rowSpan: 1,
+          colSpan: 1,
+          kind: 'desk',
+          workstationId: w.id,
+        });
+        used.add(`${r}:${c}`);
+      }
+    }
+    setDraft({ cols, rows, cells: nextCells });
   };
 
   const occupiedCoords = useMemo(() => {
@@ -236,6 +272,7 @@ export function FloorplanBoard({
   };
 
   if (!activeLayout && !editing) {
+    if (!editable) return null;
     return (
       <div className="ud-card" style={{ marginBottom: 16 }}>
         <div className="ud-card-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
@@ -247,9 +284,16 @@ export function FloorplanBoard({
             </div>
           </div>
           {editable && (
-            <button className="ud-btn sm primary" onClick={startEdit}>
-              <LayoutGrid size={14} />配置工位排布图
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {(board.workstations || []).length === 0 && onOpenBatchCreate && (
+                <button className="ud-btn sm" onClick={onOpenBatchCreate}>
+                  <Layers size={14} />先批量建工位
+                </button>
+              )}
+              <button className="ud-btn sm primary" onClick={startEdit}>
+                <LayoutGrid size={14} />配置工位排布图
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -288,6 +332,11 @@ export function FloorplanBoard({
                   onChange={e => setDraft({ ...draft, rows: Math.max(2, Math.min(16, Number(e.target.value) || 5)) })}
                 />
               </label>
+              {(board.workstations || []).some((w: any) => !placedDeskIds.has(w.id)) && (
+                <button type="button" className="ud-btn sm" onClick={autoFillUnplaced}>
+                  <Sparkles size={13} />自动填入未排工位
+                </button>
+              )}
               <button type="button" className="ud-btn sm" onClick={() => setEditing(false)}>取消</button>
               <button type="button" className="ud-btn sm primary" disabled={saving} onClick={handleSave}>
                 <Save size={13} />{saving ? '保存中…' : '保存排布图'}
@@ -396,6 +445,16 @@ export function FloorplanBoard({
                     </option>
                   ))}
               </select>
+              {(board.workstations || []).filter((w: any) => !placedDeskIds.has(w.id) || w.id === cellEditor?.existing?.workstationId).length === 0 && (
+                <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>本基地暂无可摆放工位</span>
+                  {onOpenBatchCreate && (
+                    <button type="button" className="ud-btn sm" onClick={() => { setCellEditor(null); onOpenBatchCreate(); }}>
+                      <Layers size={12} />去批量建工位
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <>

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair } from 'lucide-react';
+import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem } from '../types';
 import { Drawer } from '../components/Drawer';
 import { AmapPicker } from '../components/AmapPicker';
+import { BaseWorkstationConfig } from '../components/BaseWorkstationConfig';
 
 interface Props {
   boot: BootstrapData;
@@ -14,6 +15,7 @@ export function LocationsPage({ boot, onToast }: Props) {
   const [locations, setLocations] = useState<LocationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [drawerItem, setDrawerItem] = useState<any>(null);
+  const [configLocation, setConfigLocation] = useState<LocationItem | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [name, setName] = useState('');
@@ -94,11 +96,24 @@ export function LocationsPage({ boot, onToast }: Props) {
     }
   };
 
+  if (configLocation) {
+    const freshLoc = locations.find(l => l.id === configLocation.id) || configLocation;
+    return (
+      <BaseWorkstationConfig
+        boot={boot}
+        location={freshLoc}
+        onBack={() => setConfigLocation(null)}
+        onChanged={load}
+        onToast={onToast}
+      />
+    );
+  }
+
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
         <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-          管理内蒙古大学计算机学院、纪检监察大数据中心、呼和浩特市大数据服务中心等基地围栏与室内 GPS 宽容策略。
+          配置各工作基地定位与工位前缀；保存后点击基地卡片上的「配置工位与排布」即可建工位并摆放房间平面图。
         </p>
         <button className="ud-btn primary" onClick={() => openEdit()}>
           <Plus size={14} />新增基地 / 地点
@@ -135,9 +150,12 @@ export function LocationsPage({ boot, onToast }: Props) {
                     <Armchair size={12} />{loc.workstationCount} 个工位
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 'auto', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                  <button className="ud-btn sm primary" onClick={() => setConfigLocation(loc)}>
+                    <LayoutGrid size={13} />配置工位与排布
+                  </button>
                   <button className="ud-btn text sm" onClick={() => openEdit(loc)}><Edit3 size={13} />编辑</button>
-                  <button className="ud-btn text sm" style={{ color: 'var(--red-ink)' }} onClick={() => handleDelete(loc)}><Trash2 size={13} />删除</button>
+                  <button className="ud-btn text sm" style={{ color: 'var(--red-ink)', marginLeft: 'auto' }} onClick={() => handleDelete(loc)}><Trash2 size={13} />删除</button>
                 </div>
               </div>
             </div>

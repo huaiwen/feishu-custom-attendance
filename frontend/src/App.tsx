@@ -44,7 +44,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: 'corrections', label: '补登与申诉', mobileLabel: '补登', icon: ClipboardCheck, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'schedules', label: '排班管理', mobileLabel: '排班', icon: CalendarDays, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'users', label: '成员与工位', mobileLabel: '成员', icon: Users, group: 'manage', roles: ['group_admin', 'org_admin'] },
-  { key: 'locations', label: '基地与前缀', mobileLabel: '基地', icon: MapPin, group: 'system', roles: ['org_admin'] },
+  { key: 'locations', label: '基地与工位', mobileLabel: '基地', icon: MapPin, group: 'system', roles: ['org_admin'] },
   { key: 'integration', label: '飞书与提醒', mobileLabel: '设置', icon: Settings, group: 'system', roles: ['user', 'group_admin', 'org_admin'] },
 ];
 
@@ -347,7 +347,7 @@ export function App() {
 
         <main className="lark-content">
           {activeView === 'checkin' && <CheckinPage boot={boot} onToast={showToast} onNavigate={navigate} />}
-          {activeView === 'workstations' && <WorkstationsPage boot={boot} onToast={showToast} />}
+          {activeView === 'workstations' && <WorkstationsPage boot={boot} onToast={showToast} onNavigate={navigate} />}
           {activeView === 'courses' && <CoursesPage boot={boot} onToast={showToast} />}
           {activeView === 'dashboard' && <DashboardPage boot={boot} onNavigate={navigate} onToast={showToast} />}
           {activeView === 'users' && <UsersPage boot={boot} onToast={showToast} />}

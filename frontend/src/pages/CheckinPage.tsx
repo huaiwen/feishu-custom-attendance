@@ -40,8 +40,8 @@ interface TodayPayload {
     today: {
       hours: number;
       ongoingHours: number;
-      eggSixths: number;
-      tier: 'full' | 'two_thirds' | 'half' | 'none';
+      eggs: number;
+      tier: 'full' | 'partial' | 'none';
       eggLabel: string;
       eggDecimal: number;
       rewardRmb: number;
@@ -53,13 +53,12 @@ interface TodayPayload {
       from: string;
       to: string;
       totalHours: number;
-      eggSixths: number;
+      eggs: number;
       eggLabel: string;
       eggDecimal: number;
       rewardRmb: number;
       fullDays: number;
-      sixHourDays: number;
-      fourHourDays: number;
+      partialDays: number;
       qualifiedDays: number;
     };
   };
@@ -507,10 +506,10 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                     <span style={{ color: 'var(--lark-blue)' }}>（进行中 +{data.eggSummary.today.ongoingHours}h）</span>
                   )}
                 </span>
-                <span className="tabular" style={{ fontWeight: 600, color: data.eggSummary.today.eggSixths > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
-                  {data.eggSummary.today.eggSixths > 0
+                <span className="tabular" style={{ fontWeight: 600, color: data.eggSummary.today.eggs > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
+                  {data.eggSummary.today.eggs > 0
                     ? `今日已得 ${data.eggSummary.today.eggLabel} 颗（¥${data.eggSummary.today.rewardRmb}）`
-                    : '满 4h 得 ½ 颗'}
+                    : '超过 2h 按时长比例折算'}
                 </span>
               </div>
               <div style={{ position: 'relative', height: 8, borderRadius: 99, background: 'var(--border-subtle)', overflow: 'hidden' }}>
@@ -518,7 +517,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   style={{
                     height: '100%',
                     width: `${Math.min(100, (data.eggSummary.today.hours / 8) * 100)}%`,
-                    background: data.eggSummary.today.hours >= 8 ? 'var(--green)' : data.eggSummary.today.hours >= 4 ? 'var(--amber)' : 'var(--lark-blue)',
+                    background: data.eggSummary.today.hours >= 8 ? 'var(--green)' : data.eggSummary.today.hours > 2 ? 'var(--amber)' : 'var(--lark-blue)',
                     borderRadius: 99,
                     transition: 'width 0.3s ease',
                   }}
@@ -526,16 +525,15 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 4 }} className="tabular">
                 <span>0h</span>
-                <span style={{ color: data.eggSummary.today.hours >= 4 ? 'var(--amber-ink)' : undefined }}>4h · ½颗</span>
-                <span style={{ color: data.eggSummary.today.hours >= 6 ? 'var(--amber-ink)' : undefined }}>6h · ⅔颗</span>
-                <span style={{ color: data.eggSummary.today.hours >= 8 ? 'var(--green-ink)' : undefined }}>8h · 1颗</span>
+                <span style={{ color: data.eggSummary.today.hours > 2 ? 'var(--amber-ink)' : undefined }}>2h · 起算线</span>
+                <span style={{ color: data.eggSummary.today.hours >= 4 ? 'var(--amber-ink)' : undefined }}>4h · 0.5颗</span>
+                <span style={{ color: data.eggSummary.today.hours >= 8 ? 'var(--green-ink)' : undefined }}>8h · 1颗(¥50)</span>
               </div>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
               <span className="ud-tag green">满8h(1颗) ×{data.eggSummary.month.fullDays}</span>
-              <span className="ud-tag amber">满6h(⅔颗) ×{data.eggSummary.month.sixHourDays}</span>
-              <span className="ud-tag blue">满4h(½颗) ×{data.eggSummary.month.fourHourDays}</span>
+              <span className="ud-tag amber">比例折算(&gt;2h) ×{data.eggSummary.month.partialDays}</span>
               <span style={{ marginLeft: 'auto', color: 'var(--ink-secondary)' }} className="tabular">
                 本月共 {data.eggSummary.month.totalHours}h
               </span>

@@ -258,7 +258,7 @@ export function ReportsPage({ boot, onToast }: Props) {
         ) : subTab === 'eggs' ? (
           <div>
             <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-              <span>核算规则：当日有效签到签退累计满 <strong>8 小时 = 1 颗</strong>、满 <strong>6 小时 = ⅔ 颗</strong>、满 <strong>4 小时 = ½ 颗</strong>，每颗折合 <strong>¥{report.totals.eggUnitRmb || 50}</strong>。</span>
+              <span>核算规则：当日在工位累计满 <strong>8 小时 = 1 颗（¥{report.totals.eggUnitRmb || 50}）</strong>；超过 <strong>2 小时</strong>按时长等比例换算（时长 ÷ 8 × ¥{report.totals.eggUnitRmb || 50}）；不超过 2 小时不计。</span>
             </div>
             <div className="ud-table-wrap">
               <table className="ud-table">
@@ -268,15 +268,14 @@ export function ReportsPage({ boot, onToast }: Props) {
                     <th>主基地与工位</th>
                     <th>累计工时</th>
                     <th>满 8h（1颗）</th>
-                    <th>满 6h（⅔颗）</th>
-                    <th>满 4h（½颗）</th>
+                    <th>比例折算（&gt;2h）</th>
                     <th>累计鸡蛋</th>
                     <th>折合兑换金额</th>
                   </tr>
                 </thead>
                 <tbody>
                   {[...report.byUser]
-                    .sort((a: any, b: any) => b.eggSixths - a.eggSixths || b.totalHours - a.totalHours || a.name.localeCompare(b.name, 'zh-CN'))
+                    .sort((a: any, b: any) => (b.eggs || 0) - (a.eggs || 0) || b.totalHours - a.totalHours || a.name.localeCompare(b.name, 'zh-CN'))
                     .map((u: any) => (
                       <tr key={u.userId}>
                         <td>
@@ -291,10 +290,9 @@ export function ReportsPage({ boot, onToast }: Props) {
                         </td>
                         <td className="tabular">{u.totalHours.toFixed(1)} h</td>
                         <td className="tabular" style={{ color: u.fullDays ? 'var(--green-ink)' : 'var(--ink-tertiary)', fontWeight: u.fullDays ? 600 : 400 }}>{u.fullDays} 天</td>
-                        <td className="tabular" style={{ color: u.sixHourDays ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>{u.sixHourDays} 天</td>
-                        <td className="tabular" style={{ color: u.fourHourDays ? 'var(--lark-blue)' : 'var(--ink-tertiary)' }}>{u.fourHourDays} 天</td>
+                        <td className="tabular" style={{ color: u.partialDays ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>{u.partialDays} 天</td>
                         <td className="tabular">
-                          <strong style={{ color: u.eggSixths > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
+                          <strong style={{ color: u.eggs > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
                             🥚 {u.eggLabel} 颗
                           </strong>
                         </td>
@@ -310,8 +308,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                       <td colSpan={2}>合计（{report.byUser.length} 人）</td>
                       <td className="tabular">{report.totals.totalHours.toFixed(1)} h</td>
                       <td className="tabular">{report.totals.fullDays} 天</td>
-                      <td className="tabular">{report.totals.sixHourDays} 天</td>
-                      <td className="tabular">{report.totals.fourHourDays} 天</td>
+                      <td className="tabular">{report.totals.partialDays} 天</td>
                       <td className="tabular" style={{ color: 'var(--amber-ink)' }}>🥚 {report.totals.eggLabel} 颗</td>
                       <td className="tabular" style={{ color: 'var(--green-ink)' }}>¥{Number(report.totals.rewardRmb || 0).toFixed(2)}</td>
                     </tr>

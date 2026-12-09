@@ -9,7 +9,7 @@ import {
 import {
   submitPunch, createCorrectionRequest, reviewCorrectionRequest,
   adminDirectCorrect, buildAttendanceReport, formatReportCsv,
-  computeDayEggStats, formatEggFraction, eggSixthsToRmb,
+  computeDayEggStats, effectiveHoursToEggStats,
 } from '../src/services/attendance.mjs';
 import { applyDirectorySync } from '../src/services/feishu-api.mjs';
 import { createReminderService } from '../src/services/reminders.mjs';
@@ -269,40 +269,52 @@ test('请假审批自动免登 + 未匹配成员审批不再静默丢弃且同�
   assert.equal(sendAttempts, 1);
 });
 
-test('每日累计工时与鸡蛋兑换核算：8h=1颗(50元)、6h=2/3颗、4h=1/2颗，分数月度累加零误差', () => {
+test('每日累计工时与鸡蛋兑换核算：满8h=1颗(50元)，超过2h等比例换算，不超过2h=0', () => {
   const makePair = (seg, inTime, outTime) => ([
     { segmentIndex: seg, kind: 'in', record: { punchedAt: `2026-12-09T${inTime}:00+08:00` } },
     { segmentIndex: seg, kind: 'out', record: { punchedAt: `2026-12-09T${outTime}:00+08:00` } },
   ]);
 
-  // 4 punches totaling 8.0h -> 1 full egg (6/6 = ¥50)
+  // 8.0h and 9.5h both cap at 1 full egg (¥50)
   const fullDay = computeDayEggStats([...makePair(0, '08:30', '12:30'), ...makePair(1, '14:00', '18:00')], { date: '2026-12-09' });
   assert.equal(fullDay.hours, 8);
-  assert.equal(fullDay.eggSixths, 6);
+  assert.equal(fullDay.eggs, 1);
   assert.equal(fullDay.eggLabel, '1');
   assert.equal(fullDay.rewardRmb, 50);
 
-  // 4 punches totaling 6.0h -> 2/3 egg (4/6 = ¥33.33)
+  const overDay = computeDayEggStats([...makePair(0, '08:00', '12:30'), ...makePair(1, '14:00', '19:00')], { date: '2026-12-09' });
+  assert.equal(overDay.hours, 9.5);
+  assert.equal(overDay.eggs, 1);
+  assert.equal(overDay.rewardRmb, 50);
+
+  // 6.0h -> 6/8 = 0.75 egg = ¥37.50
   const sixDay = computeDayEggStats([...makePair(0, '09:00', '12:00'), ...makePair(1, '14:30', '17:30')], { date: '2026-12-09' });
   assert.equal(sixDay.hours, 6);
-  assert.equal(sixDay.eggSixths, 4);
-  assert.equal(sixDay.eggLabel, '⅔');
-  assert.equal(sixDay.rewardRmb, 33.33);
+  assert.equal(sixDay.eggs, 0.75);
+  assert.equal(sixDay.eggLabel, '0.75');
+  assert.equal(sixDay.rewardRmb, 37.5);
 
-  // 2 punches totaling 4.0h -> 1/2 egg (3/6 = ¥25)
+  // 4.0h -> 4/8 = 0.5 egg = ¥25.00
   const fourDay = computeDayEggStats(makePair(1, '14:00', '18:00'), { date: '2026-12-09' });
   assert.equal(fourDay.hours, 4);
-  assert.equal(fourDay.eggSixths, 3);
-  assert.equal(fourDay.eggLabel, '½');
+  assert.equal(fourDay.eggs, 0.5);
+  assert.equal(fourDay.eggLabel, '0.5');
   assert.equal(fourDay.rewardRmb, 25);
 
-  // Under 4h -> 0 eggs
-  const shortDay = computeDayEggStats(makePair(0, '09:00', '12:59'), { date: '2026-12-09' });
-  assert.equal(shortDay.eggSixths, 0);
-  assert.equal(shortDay.rewardRmb, 0);
+  // 2.4h (> 2h) -> 2.4/8 = 0.3 egg = ¥15.00
+  const over2Day = computeDayEggStats(makePair(0, '09:00', '11:24'), { date: '2026-12-09' });
+  assert.equal(over2Day.hours, 2.4);
+  assert.equal(over2Day.eggs, 0.3);
+  assert.equal(over2Day.rewardRmb, 15);
 
-  // Exact integer sixths summing: 3 days of 2/3 = 2 eggs = ¥100 exact!
-  assert.equal(formatEggFraction(4 * 3), '2');
-  assert.equal(eggSixthsToRmb(4 * 3), 100);
-  assert.equal(formatEggFraction(4 + 3), '1⅙');
+  // Exactly 2.0h (<= 2h) -> 0 eggs, ¥0
+  const exact2Day = computeDayEggStats(makePair(0, '09:00', '11:00'), { date: '2026-12-09' });
+  assert.equal(exact2Day.hours, 2);
+  assert.equal(exact2Day.eggs, 0);
+  assert.equal(exact2Day.rewardRmb, 0);
+
+  // Sum effective hours cleanly across month
+  const sum = effectiveHoursToEggStats(fullDay.effectiveHours + sixDay.effectiveHours + fourDay.effectiveHours);
+  assert.equal(sum.eggs, 2.25);
+  assert.equal(sum.rewardRmb, 112.5);
 });

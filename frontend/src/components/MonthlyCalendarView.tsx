@@ -140,7 +140,7 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
             <div className="ud-kpi-label">本月累计工时</div>
             <div className="ud-kpi-value blue">{data.summary.totalHours} h</div>
             <div className="ud-kpi-sub tabular">
-              8h×{data.summary.fullDays} · 6h×{data.summary.sixHourDays} · 4h×{data.summary.fourHourDays}
+              满8h ×{data.summary.fullDays} · 比例折算 ×{data.summary.partialDays}
             </div>
           </div>
           <div className="ud-kpi">
@@ -266,7 +266,7 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
                       </div>
 
                       <div style={{ minHeight: 14, fontSize: 10, fontWeight: 600, color: 'var(--amber-ink)' }} className="tabular">
-                        {day.eggSixths > 0 ? `🥚${day.eggLabel}` : ''}
+                        {day.eggs > 0 ? `🥚${day.eggLabel}` : ''}
                       </div>
                     </button>
                   );
@@ -306,7 +306,7 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
                   {selectedDay.ongoingHours > 0 ? `（进行中 +${selectedDay.ongoingHours}h）` : ''}
                 </span>
               )}
-              {selectedDay.eggSixths > 0 && (
+              {selectedDay.eggs > 0 && (
                 <span className="ud-tag amber">
                   🥚 {selectedDay.eggLabel} 颗（¥{selectedDay.rewardRmb}）
                 </span>

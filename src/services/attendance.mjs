@@ -5,21 +5,26 @@ import { clockParts, timeToMinutes, validDate, enumerateDates, evaluateLocation 
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
 
 export const EGG_UNIT_RMB = 50;
+export const EGG_FULL_HOURS = 8;
+export const EGG_MIN_HOURS_EXCLUSIVE = 2;
 
-const SIXTH_FRACTIONS = ['', '⅙', '⅓', '½', '⅔', '⅚'];
-
-export function formatEggFraction(sixths) {
-  const n = Math.max(0, Math.round(Number(sixths) || 0));
-  if (n === 0) return '0';
-  const whole = Math.floor(n / 6);
-  const rem = n % 6;
-  if (rem === 0) return String(whole);
-  return whole > 0 ? `${whole}${SIXTH_FRACTIONS[rem]}` : SIXTH_FRACTIONS[rem];
+export function formatEggCount(val) {
+  const n = Math.round((Number(val) || 0) * 100) / 100;
+  if (n <= 0) return '0';
+  if (Number.isInteger(n)) return String(n);
+  return String(Number(n.toFixed(2)));
 }
 
-export function eggSixthsToRmb(sixths) {
-  const n = Math.max(0, Math.round(Number(sixths) || 0));
-  return Math.round(((n * EGG_UNIT_RMB) / 6) * 100) / 100;
+export function effectiveHoursToEggStats(effectiveHours) {
+  const hrs = Math.max(0, Number(effectiveHours) || 0);
+  const eggs = Math.round((hrs / EGG_FULL_HOURS) * 100) / 100;
+  const rewardRmb = Math.round(((hrs / EGG_FULL_HOURS) * EGG_UNIT_RMB) * 100) / 100;
+  return {
+    eggs,
+    eggLabel: formatEggCount(eggs),
+    eggDecimal: eggs,
+    rewardRmb,
+  };
 }
 
 export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {}) {
@@ -51,28 +56,29 @@ export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {
   }
 
   const HOUR_MS = 3_600_000;
-  let eggSixths = 0;
+  const rawHours = completedMs / HOUR_MS;
+  let effectiveHours = 0;
   let tier = 'none';
-  if (completedMs >= 8 * HOUR_MS) {
-    eggSixths = 6;
+  if (completedMs >= EGG_FULL_HOURS * HOUR_MS) {
+    effectiveHours = EGG_FULL_HOURS;
     tier = 'full';
-  } else if (completedMs >= 6 * HOUR_MS) {
-    eggSixths = 4;
-    tier = 'two_thirds';
-  } else if (completedMs >= 4 * HOUR_MS) {
-    eggSixths = 3;
-    tier = 'half';
+  } else if (completedMs > EGG_MIN_HOURS_EXCLUSIVE * HOUR_MS) {
+    effectiveHours = rawHours;
+    tier = 'partial';
   }
+
+  const { eggs, eggLabel, eggDecimal, rewardRmb } = effectiveHoursToEggStats(effectiveHours);
 
   return {
     date,
-    hours: Math.round((completedMs / HOUR_MS) * 100) / 100,
+    hours: Math.round(rawHours * 100) / 100,
+    effectiveHours,
     ongoingHours: Math.round((ongoingMs / HOUR_MS) * 100) / 100,
-    eggSixths,
+    eggs,
     tier,
-    eggLabel: formatEggFraction(eggSixths),
-    eggDecimal: Math.round((eggSixths / 6) * 100) / 100,
-    rewardRmb: eggSixthsToRmb(eggSixths),
+    eggLabel,
+    eggDecimal,
+    rewardRmb,
     punchedCount,
     totalNodes: (dayNodes || []).length,
     pairedSegments,
@@ -87,10 +93,9 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, today);
 
   let totalHours = 0;
-  let totalSixths = 0;
+  let totalEffectiveHours = 0;
   let fullDays = 0;
-  let sixHourDays = 0;
-  let fourHourDays = 0;
+  let partialDays = 0;
   let todayStats = computeDayEggStats([], { date: today, now });
   const daily = [];
 
@@ -100,21 +105,22 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     const stats = computeDayEggStats(dayNodes, { date, now });
     if (date === today) todayStats = stats;
     totalHours += stats.hours;
-    totalSixths += stats.eggSixths;
+    totalEffectiveHours += stats.effectiveHours;
     if (stats.tier === 'full') fullDays++;
-    else if (stats.tier === 'two_thirds') sixHourDays++;
-    else if (stats.tier === 'half') fourHourDays++;
-    if (stats.hours > 0 || stats.eggSixths > 0) {
+    else if (stats.tier === 'partial') partialDays++;
+    if (stats.hours > 0 || stats.eggs > 0) {
       daily.push({
         date,
         hours: stats.hours,
-        eggSixths: stats.eggSixths,
+        eggs: stats.eggs,
         eggLabel: stats.eggLabel,
         rewardRmb: stats.rewardRmb,
         tier: stats.tier,
       });
     }
   }
+
+  const monthEgg = effectiveHoursToEggStats(totalEffectiveHours);
 
   return {
     unitRmb: EGG_UNIT_RMB,
@@ -124,14 +130,13 @@ export function buildUserEggSummary(db, user, now = new Date()) {
       from,
       to: today,
       totalHours: Math.round(totalHours * 100) / 100,
-      eggSixths: totalSixths,
-      eggLabel: formatEggFraction(totalSixths),
-      eggDecimal: Math.round((totalSixths / 6) * 100) / 100,
-      rewardRmb: eggSixthsToRmb(totalSixths),
+      eggs: monthEgg.eggs,
+      eggLabel: monthEgg.eggLabel,
+      eggDecimal: monthEgg.eggDecimal,
+      rewardRmb: monthEgg.rewardRmb,
       fullDays,
-      sixHourDays,
-      fourHourDays,
-      qualifiedDays: fullDays + sixHourDays + fourHourDays,
+      partialDays,
+      qualifiedDays: fullDays + partialDays,
       daily: daily.reverse(),
     },
   };
@@ -151,10 +156,9 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
   const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, to);
 
   let totalHours = 0;
-  let totalSixths = 0;
+  let totalEffectiveHours = 0;
   let fullDays = 0;
-  let sixHourDays = 0;
-  let fourHourDays = 0;
+  let partialDays = 0;
   let normalDays = 0;
   let missingDays = 0;
   let lateEarlyDays = 0;
@@ -228,10 +232,9 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
     }
 
     totalHours += egg.hours;
-    totalSixths += egg.eggSixths;
+    totalEffectiveHours += egg.effectiveHours;
     if (egg.tier === 'full') fullDays++;
-    else if (egg.tier === 'two_thirds') sixHourDays++;
-    else if (egg.tier === 'half') fourHourDays++;
+    else if (egg.tier === 'partial') partialDays++;
 
     days.push({
       date,
@@ -246,13 +249,15 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
       dayStatusLabel,
       hours: egg.hours,
       ongoingHours: egg.ongoingHours,
-      eggSixths: egg.eggSixths,
+      eggs: egg.eggs,
       eggLabel: egg.eggLabel,
       rewardRmb: egg.rewardRmb,
       tier: egg.tier,
       nodes: dayNodes,
     });
   }
+
+  const sumEgg = effectiveHoursToEggStats(totalEffectiveHours);
 
   return {
     month: targetMonth,
@@ -270,14 +275,13 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
     summary: {
       unitRmb: EGG_UNIT_RMB,
       totalHours: Math.round(totalHours * 100) / 100,
-      eggSixths: totalSixths,
-      eggLabel: formatEggFraction(totalSixths),
-      eggDecimal: Math.round((totalSixths / 6) * 100) / 100,
-      rewardRmb: eggSixthsToRmb(totalSixths),
+      eggs: sumEgg.eggs,
+      eggLabel: sumEgg.eggLabel,
+      eggDecimal: sumEgg.eggDecimal,
+      rewardRmb: sumEgg.rewardRmb,
       fullDays,
-      sixHourDays,
-      fourHourDays,
-      qualifiedDays: fullDays + sixHourDays + fourHourDays,
+      partialDays,
+      qualifiedDays: fullDays + partialDays,
       normalDays,
       missingDays,
       lateEarlyDays,
@@ -749,13 +753,13 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     totalUsers: users.length,
     exemptUsers: 0,
     totalHours: 0,
-    eggSixths: 0,
+    totalEffectiveHours: 0,
+    eggs: 0,
     eggLabel: '0',
     eggDecimal: 0,
     rewardRmb: 0,
     fullDays: 0,
-    sixHourDays: 0,
-    fourHourDays: 0,
+    partialDays: 0,
     qualifiedDays: 0,
     eggUnitRmb: EGG_UNIT_RMB,
   };
@@ -784,13 +788,13 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
       ...blankCounts(),
       attendanceRate: null,
       totalHours: 0,
-      eggSixths: 0,
+      totalEffectiveHours: 0,
+      eggs: 0,
       eggLabel: '0',
       eggDecimal: 0,
       rewardRmb: 0,
       fullDays: 0,
-      sixHourDays: 0,
-      fourHourDays: 0,
+      partialDays: 0,
       qualifiedDays: 0,
     };
 
@@ -800,10 +804,9 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
       const scopedDayNodes = locationId ? dayNodes.filter(n => n.locationId === locationId) : dayNodes;
       const dayEgg = computeDayEggStats(scopedDayNodes, { date, now });
       uSummary.totalHours += dayEgg.hours;
-      uSummary.eggSixths += dayEgg.eggSixths;
+      uSummary.totalEffectiveHours += dayEgg.effectiveHours;
       if (dayEgg.tier === 'full') uSummary.fullDays++;
-      else if (dayEgg.tier === 'two_thirds') uSummary.sixHourDays++;
-      else if (dayEgg.tier === 'half') uSummary.fourHourDays++;
+      else if (dayEgg.tier === 'partial') uSummary.partialDays++;
 
       for (const node of scopedDayNodes) {
 
@@ -849,16 +852,17 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     const finished = uSummary.normal + uSummary.late + uSummary.early + uSummary.missing;
     uSummary.attendanceRate = finished > 0 ? Math.round(((uSummary.normal + uSummary.late + uSummary.early) / finished) * 1000) / 10 : null;
     uSummary.totalHours = Math.round(uSummary.totalHours * 100) / 100;
-    uSummary.qualifiedDays = uSummary.fullDays + uSummary.sixHourDays + uSummary.fourHourDays;
-    uSummary.eggLabel = formatEggFraction(uSummary.eggSixths);
-    uSummary.eggDecimal = Math.round((uSummary.eggSixths / 6) * 100) / 100;
-    uSummary.rewardRmb = eggSixthsToRmb(uSummary.eggSixths);
+    uSummary.qualifiedDays = uSummary.fullDays + uSummary.partialDays;
+    const uEgg = effectiveHoursToEggStats(uSummary.totalEffectiveHours);
+    uSummary.eggs = uEgg.eggs;
+    uSummary.eggLabel = uEgg.eggLabel;
+    uSummary.eggDecimal = uEgg.eggDecimal;
+    uSummary.rewardRmb = uEgg.rewardRmb;
 
     totals.totalHours += uSummary.totalHours;
-    totals.eggSixths += uSummary.eggSixths;
+    totals.totalEffectiveHours += uSummary.totalEffectiveHours;
     totals.fullDays += uSummary.fullDays;
-    totals.sixHourDays += uSummary.sixHourDays;
-    totals.fourHourDays += uSummary.fourHourDays;
+    totals.partialDays += uSummary.partialDays;
     totals.qualifiedDays += uSummary.qualifiedDays;
     byUserMap.set(user.id, uSummary);
   }
@@ -870,9 +874,11 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
   const totalFinished = totals.normal + totals.late + totals.early + totals.missing;
   totals.attendanceRate = totalFinished > 0 ? Math.round(((totals.normal + totals.late + totals.early) / totalFinished) * 1000) / 10 : null;
   totals.totalHours = Math.round(totals.totalHours * 100) / 100;
-  totals.eggLabel = formatEggFraction(totals.eggSixths);
-  totals.eggDecimal = Math.round((totals.eggSixths / 6) * 100) / 100;
-  totals.rewardRmb = eggSixthsToRmb(totals.eggSixths);
+  const totalEgg = effectiveHoursToEggStats(totals.totalEffectiveHours);
+  totals.eggs = totalEgg.eggs;
+  totals.eggLabel = totalEgg.eggLabel;
+  totals.eggDecimal = totalEgg.eggDecimal;
+  totals.rewardRmb = totalEgg.rewardRmb;
 
   const priority = { missing: 0, late: 1, early: 2, normal: 3 };
   anomalies.sort((a, b) => b.date.localeCompare(a.date) || (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || a.userName.localeCompare(b.userName, 'zh-CN'));
@@ -1016,8 +1022,8 @@ export function formatReportCsv(report) {
 export function formatEggsCsv(report) {
   const header = [
     '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位',
-    '统计区间', '累计工时(小时)', '满8小时天数(1颗)', '满6小时天数(2/3颗)', '满4小时天数(1/2颗)',
-    '有效得蛋天数', '累计鸡蛋(颗)', '累计鸡蛋(小数)', '单价(元/颗)', '折合兑换金额(元)',
+    '统计区间', '累计工时(小时)', '满8小时天数(1颗)', '超过2小时按比例天数',
+    '有效得蛋天数', '累计鸡蛋(颗)', '单价(元/颗)', '折合兑换金额(元)',
   ];
   const rangeLabel = `${report.from} ~ ${report.to}`;
   const rows = [header];
@@ -1032,10 +1038,8 @@ export function formatEggsCsv(report) {
       rangeLabel,
       u.totalHours.toFixed(2),
       u.fullDays,
-      u.sixHourDays,
-      u.fourHourDays,
+      u.partialDays,
       u.qualifiedDays,
-      u.eggLabel,
       u.eggDecimal.toFixed(2),
       EGG_UNIT_RMB,
       u.rewardRmb.toFixed(2),
@@ -1046,10 +1050,8 @@ export function formatEggsCsv(report) {
     rangeLabel,
     report.totals.totalHours.toFixed(2),
     report.totals.fullDays,
-    report.totals.sixHourDays,
-    report.totals.fourHourDays,
+    report.totals.partialDays,
     report.totals.qualifiedDays,
-    report.totals.eggLabel,
     report.totals.eggDecimal.toFixed(2),
     EGG_UNIT_RMB,
     report.totals.rewardRmb.toFixed(2),

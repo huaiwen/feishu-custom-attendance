@@ -144,6 +144,27 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     });
     assert.equal(assignRes.status, 200);
     assert.equal(assignRes.data.updatedCount, targetIds.length);
+
+    // 9. Batch workstation creation supports both string ranges & arrays, and single create binds assignees
+    const batchWsRes = await req('/api/workstations/batch', {
+      method: 'POST',
+      body: { locationId: 'loc-imu-cs', zone: '测试区', seatType: 'shared', codes: 'Z1-Z3，Z4、T9' },
+    });
+    assert.equal(batchWsRes.status, 200);
+    assert.equal(batchWsRes.data.created, 5);
+
+    const singleWsRes = await req('/api/workstations', {
+      method: 'POST',
+      body: {
+        locationId: 'loc-imu-cs',
+        zone: '测试区',
+        code: 'Z10',
+        seatType: 'shared',
+        assigneeIds: targetIds,
+      },
+    });
+    assert.equal(singleWsRes.status, 200);
+    assert.equal(singleWsRes.data.workstation.assignees.length, targetIds.length);
   } finally {
     await srv.close();
   }

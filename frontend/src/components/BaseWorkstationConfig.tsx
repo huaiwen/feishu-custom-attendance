@@ -19,6 +19,28 @@ const SEAT_TYPE_LABELS: Record<string, { label: string; tone: string }> = {
   flexible: { label: '临时工位', tone: 'blue' },
 };
 
+function expandSeatCodes(raw: string): string[] {
+  const tokens = raw.split(/[\s,，、;；]+/).map(s => s.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const token of tokens) {
+    const m = token.match(/^([A-Za-z]*)(\d+)[-~–—]\1(\d+)$/);
+    if (m) {
+      const prefix = m[1];
+      const start = Number(m[2]);
+      const end = Number(m[3]);
+      if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start < 100) {
+        const padLen = m[2].length > 1 && m[2].startsWith('0') ? m[2].length : 0;
+        for (let n = start; n <= end; n++) {
+          out.push(`${prefix}${padLen ? String(n).padStart(padLen, '0') : n}`);
+        }
+        continue;
+      }
+    }
+    out.push(token);
+  }
+  return [...new Set(out)];
+}
+
 export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToast }: Props) {
   const [board, setBoard] = useState<any>(null);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -34,7 +56,9 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
   const [formType, setFormType] = useState<'dedicated' | 'shared' | 'flexible'>('shared');
   const [formAssignees, setFormAssignees] = useState<string[]>([]);
   const [formNote, setFormNote] = useState('');
-  const [batchCodes, setBatchCodes] = useState('A1, A2, A3\nB1, B2, B3\nT1, T2');
+  const [batchCodes, setBatchCodes] = useState('A1-A3, B1-B3, C1-C3\nT1-T2');
+
+  const previewCodes = useMemo(() => expandSeatCodes(batchCodes), [batchCodes]);
 
   const loadData = async () => {
     setLoading(true);
@@ -86,7 +110,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
         buildingRoom: formRoom,
         code: formCode,
         seatType: formAssignees.length > 1 ? 'shared' : formType,
-        assigneeUserIds: formAssignees,
+        assigneeIds: formAssignees,
         note: formNote,
       };
       if (deskDrawer?.isNew) {
@@ -108,6 +132,8 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
 
   const handleBatchCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (previewCodes.length === 0) return onToast('请至少输入一个工位编号', 'error');
+    if (previewCodes.length > 100) return onToast('单次最多批量创建 100 个工位，请分批创建', 'error');
     setSaving(true);
     try {
       const res = await api<{ created: number }>('/api/workstations/batch', {
@@ -115,9 +141,12 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
         zone: formZone,
         buildingRoom: formRoom,
         seatType: formType,
-        codes: batchCodes,
+        codes: previewCodes,
       });
-      onToast(`已批量创建 ${res.created} 个工位`, 'success');
+      onToast(
+        res.created > 0 ? `已批量创建 ${res.created} 个工位` : '这些工位编号已存在，未重复创建',
+        res.created > 0 ? 'success' : 'info',
+      );
       setBatchDrawer(false);
       await loadData();
       onChanged();
@@ -357,8 +386,32 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
             </select>
           </div>
           <div className="ud-field">
-            <label className="ud-field-label">工位编号列表</label>
-            <textarea className="ud-textarea" style={{ minHeight: 120 }} value={batchCodes} onChange={e => setBatchCodes(e.target.value)} required />
+            <label className="ud-field-label">工位编号（支持逗号/换行，或写区间如 A1-A3、F1-F3）</label>
+            <textarea
+              className="ud-textarea"
+              style={{ minHeight: 100 }}
+              value={batchCodes}
+              onChange={e => setBatchCodes(e.target.value)}
+              placeholder="例如：A1-A3, B1-B3, C1-C3, T1-T2"
+              required
+            />
+            <div style={{ marginTop: 8, fontSize: 12, color: previewCodes.length > 100 ? 'var(--red-ink)' : 'var(--ink-secondary)' }}>
+              {previewCodes.length === 0
+                ? '请输入工位编号'
+                : `即将生成 ${previewCodes.length} 个工位：`}
+            </div>
+            {previewCodes.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6, maxHeight: 110, overflowY: 'auto' }}>
+                {previewCodes.slice(0, 40).map(code => (
+                  <span key={code} className="ud-tag blue tabular">
+                    {location.seatPrefix ? `${location.seatPrefix}-${code}` : code}
+                  </span>
+                ))}
+                {previewCodes.length > 40 && (
+                  <span className="ud-tag gray">…等共 {previewCodes.length} 个</span>
+                )}
+              </div>
+            )}
           </div>
         </form>
       </Drawer>

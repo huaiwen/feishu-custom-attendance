@@ -159,7 +159,12 @@ export function saveWorkstation(db, actor, id, input) {
   const capacity = input.capacity === undefined ? 1 : cleanNumber(Number(input.capacity), '同时容纳人数', 1, 20);
   const sortOrder = input.sortOrder === undefined ? 0 : cleanNumber(Number(input.sortOrder), '排序值', -999, 9999);
   const note = cleanText(input.note, '备注', 200);
-  const assigneeIds = Array.isArray(input.assigneeIds) ? [...new Set(input.assigneeIds.filter(Boolean))] : null;
+  const rawAssignees = Array.isArray(input.assigneeIds)
+    ? input.assigneeIds
+    : Array.isArray(input.assigneeUserIds)
+      ? input.assigneeUserIds
+      : null;
+  const assigneeIds = rawAssignees ? [...new Set(rawAssignees.filter(Boolean))] : null;
 
   const now = new Date().toISOString();
   return withTransaction(db, () => {
@@ -213,6 +218,34 @@ export function saveWorkstation(db, actor, id, input) {
   });
 }
 
+export function parseBatchSeatCodes(raw) {
+  const tokens = Array.isArray(raw)
+    ? raw.flatMap(item => String(item ?? '').split(/[\s,，、;；]+/))
+    : typeof raw === 'string'
+      ? raw.split(/[\s,，、;；]+/)
+      : [];
+
+  const expanded = [];
+  for (const token of tokens.map(s => s.trim()).filter(Boolean)) {
+    // Support shorthand ranges like A1-A3, F1~F3, T1–T2, or 1-5
+    const rangeMatch = token.match(/^([A-Za-z]*)(\d+)[-~–—]\1(\d+)$/);
+    if (rangeMatch) {
+      const prefix = rangeMatch[1];
+      const start = Number(rangeMatch[2]);
+      const end = Number(rangeMatch[3]);
+      if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start < 100) {
+        const padLen = rangeMatch[2].length > 1 && rangeMatch[2].startsWith('0') ? rangeMatch[2].length : 0;
+        for (let n = start; n <= end; n++) {
+          expanded.push(`${prefix}${padLen ? String(n).padStart(padLen, '0') : n}`);
+        }
+        continue;
+      }
+    }
+    expanded.push(token);
+  }
+  return [...new Set(expanded)];
+}
+
 export function batchCreateWorkstations(db, actor, input) {
   assertObject(input);
   const locationId = cleanText(input.locationId, '工作基地', 100, true);
@@ -222,8 +255,9 @@ export function batchCreateWorkstations(db, actor, input) {
   const buildingRoom = cleanText(input.buildingRoom, '房间/楼层', 80);
   const seatType = input.seatType || 'dedicated';
   assert(['dedicated', 'shared', 'flexible'].includes(seatType), '工位类型无效');
-  assert(Array.isArray(input.codes) && input.codes.length >= 1 && input.codes.length <= 100, '请输入 1 至 100 个工位编号');
-  const codes = [...new Set(input.codes.map(c => cleanText(c, '工位编号', 40, true)))];
+  const parsedCodes = parseBatchSeatCodes(input.codes);
+  assert(parsedCodes.length >= 1 && parsedCodes.length <= 100, '请输入 1 至 100 个工位编号');
+  const codes = [...new Set(parsedCodes.map(c => cleanText(c, '工位编号', 40, true)))];
   const now = new Date().toISOString();
 
   return withTransaction(db, () => {

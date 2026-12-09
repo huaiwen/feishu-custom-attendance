@@ -10,7 +10,9 @@ const WINDOW = 5 * MINUTE;
 
 export const DEFAULT_REMINDER_PREFS = {
   checkinEnabled: true,
+  reminderMode: 'low_noise', // 'low_noise' | 'standard'
   beforeMinutes: 15,
+  signoutRescueEnabled: true,
   adminDigestEnabled: true,
   adminDigestTimes: ['10:00', '15:00', '19:00'],
   adminDigestOnlyAnomalies: true,
@@ -66,13 +68,20 @@ export function getReminderPreferences(db, userId, role) {
   const row = userId ? db.prepare('SELECT * FROM reminder_preferences WHERE user_id = ?').get(userId) : null;
   const base = {
     checkinEnabled: row ? Boolean(row.checkin_enabled) : DEFAULT_REMINDER_PREFS.checkinEnabled,
+    reminderMode: row?.reminder_mode === 'standard' ? 'standard' : 'low_noise',
     beforeMinutes: row?.before_minutes ?? DEFAULT_REMINDER_PREFS.beforeMinutes,
+    signoutRescueEnabled: row ? Boolean(row.signout_rescue_enabled ?? 1) : DEFAULT_REMINDER_PREFS.signoutRescueEnabled,
     adminDigestEnabled: row ? Boolean(row.admin_digest_enabled) : DEFAULT_REMINDER_PREFS.adminDigestEnabled,
     adminDigestTimes: row ? JSON.parse(row.admin_digest_times_json) : DEFAULT_REMINDER_PREFS.adminDigestTimes,
     adminDigestOnlyAnomalies: row ? Boolean(row.admin_digest_only_anomalies) : DEFAULT_REMINDER_PREFS.adminDigestOnlyAnomalies,
   };
   if (role === 'user') {
-    return { checkinEnabled: base.checkinEnabled, beforeMinutes: base.beforeMinutes };
+    return {
+      checkinEnabled: base.checkinEnabled,
+      reminderMode: base.reminderMode,
+      beforeMinutes: base.beforeMinutes,
+      signoutRescueEnabled: base.signoutRescueEnabled,
+    };
   }
   return base;
 }
@@ -80,7 +89,9 @@ export function getReminderPreferences(db, userId, role) {
 export function saveReminderPreferences(db, userId, role, input) {
   assertObject(input);
   assert(typeof input.checkinEnabled === 'boolean', '签到提醒开关必须是布尔值');
+  const reminderMode = input.reminderMode === 'standard' ? 'standard' : 'low_noise';
   assert([15, 30].includes(input.beforeMinutes), '提前提醒时间请选择 15 或 30 分钟');
+  const signoutRescueEnabled = input.signoutRescueEnabled === undefined ? true : Boolean(input.signoutRescueEnabled);
   let adminDigestEnabled = DEFAULT_REMINDER_PREFS.adminDigestEnabled;
   let adminDigestTimes = DEFAULT_REMINDER_PREFS.adminDigestTimes;
   let adminDigestOnlyAnomalies = DEFAULT_REMINDER_PREFS.adminDigestOnlyAnomalies;
@@ -97,11 +108,16 @@ export function saveReminderPreferences(db, userId, role, input) {
 
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT INTO reminder_preferences(user_id, checkin_enabled, before_minutes, admin_digest_enabled, admin_digest_times_json, admin_digest_only_anomalies, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO reminder_preferences(
+      user_id, checkin_enabled, reminder_mode, before_minutes, signout_rescue_enabled,
+      admin_digest_enabled, admin_digest_times_json, admin_digest_only_anomalies, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       checkin_enabled = excluded.checkin_enabled,
+      reminder_mode = excluded.reminder_mode,
       before_minutes = excluded.before_minutes,
+      signout_rescue_enabled = excluded.signout_rescue_enabled,
       admin_digest_enabled = excluded.admin_digest_enabled,
       admin_digest_times_json = excluded.admin_digest_times_json,
       admin_digest_only_anomalies = excluded.admin_digest_only_anomalies,
@@ -109,7 +125,9 @@ export function saveReminderPreferences(db, userId, role, input) {
   `).run(
     userId,
     input.checkinEnabled ? 1 : 0,
+    reminderMode,
     input.beforeMinutes,
+    signoutRescueEnabled ? 1 : 0,
     adminDigestEnabled ? 1 : 0,
     JSON.stringify(adminDigestTimes),
     adminDigestOnlyAnomalies ? 1 : 0,
@@ -118,14 +136,25 @@ export function saveReminderPreferences(db, userId, role, input) {
   return getReminderPreferences(db, userId, role);
 }
 
-export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, test = false }) {
+export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, test = false, variant = 'standard' }) {
   const remaining = dayNodes.filter(n => n.status === 'pending');
   const completed = dayNodes.filter(n => Boolean(n.record)).length;
   const total = dayNodes.filter(n => !['on_leave', 'in_class'].includes(n.status)).length;
 
   const isDone = Boolean(node?.record);
   const label = node?.kind === 'in' ? '签到' : '签退';
-  const title = test ? '签到小助手 · 测试提醒' : isDone ? `${label}成功` : `${label}提醒`;
+  const isRescue = variant === 'signout_rescue' && !isDone;
+  const isLowNoiseIn = variant === 'low_noise_in' && !isDone;
+  const title = test
+    ? '签到小助手 · 测试提醒'
+    : isDone
+      ? `${label}成功`
+      : isRescue
+        ? '✨ 防白干提醒 · 别让灵石溜走'
+        : isLowNoiseIn
+          ? '轻提醒 · 别忘签到领灵石'
+          : `${label}提醒`;
+  const template = isDone ? 'green' : isRescue ? 'purple' : 'blue';
   const progress = remaining.length > 0
     ? `今日还剩 ${remaining.length} 次待签到/签退`
     : total > 0 ? '今日签到签退已全部完成' : '今日无须签到';
@@ -134,6 +163,11 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
   if (node) {
     lines.push(`节点：${node.scheduledTime} ${label}`);
     lines.push(`基地工位：${node.locationName}${node.workstationLabel ? `（${node.workstationLabel}）` : ''}`);
+    if (isRescue) {
+      lines.push('本时段你已签到，快点一下签退锁定这段灵石时长，别白干啦！');
+    } else if (isLowNoiseIn) {
+      lines.push('已过本时段起始时间 5 分钟，若已在工位请顺手点一下开始凝聚灵石。');
+    }
     if (isDone) {
       const t = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(node.record.punchedAt));
       lines.push(`实际时间：${t} · ${STATUS_LABELS[node.record.status] || node.record.status}`);
@@ -151,7 +185,7 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
   return {
     schema: '2.0',
     config: { width_mode: 'compact', enable_forward: false, update_multi: true, summary: { content: `${title} · ${progress}` } },
-    header: { title: { tag: 'plain_text', content: title }, template: isDone ? 'green' : 'blue', padding: '12px' },
+    header: { title: { tag: 'plain_text', content: title }, template, padding: '12px' },
     body: {
       direction: 'vertical',
       padding: '12px',
@@ -169,7 +203,12 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
         }] : []),
         {
           tag: 'button',
-          text: { tag: 'plain_text', content: canPunch ? `立即定位${label}` : isDone ? '查看签到签退记录' : '打开签到小助手' },
+          text: {
+            tag: 'plain_text',
+            content: canPunch
+              ? (isRescue ? '立即签退锁定灵石' : node?.kind === 'in' ? '立即定位签到领灵石' : '立即定位签退')
+              : isDone ? '查看签到签退记录' : '打开签到小助手',
+          },
           type: 'primary_filled',
           width: 'fill',
           size: 'large',
@@ -295,25 +334,59 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
         for (const node of dayNodes) {
           if (node.status !== 'pending' || node.missingLocation) continue;
           const scheduledMs = shanghaiTimestampMs(today, node.scheduledTime);
-          const dueAt = scheduledMs - pref.beforeMinutes * MINUTE;
-          if (currentMs < dueAt || currentMs >= dueAt + WINDOW) continue;
+          const hasSegIn = node.kind === 'out'
+            && dayNodes.some(n => n.segmentIndex === node.segmentIndex && n.kind === 'in' && Boolean(n.record));
 
-          const key = createHash('sha256')
-            .update(`checkin:${user.id}:${today}:${node.segmentIndex}:${node.kind}:${node.scheduledTime}`)
-            .digest('hex').slice(0, 40);
+          const triggers = [];
+          if (pref.reminderMode === 'standard') {
+            triggers.push({
+              dueAt: scheduledMs - pref.beforeMinutes * MINUTE,
+              variant: 'standard',
+              keyTag: 'checkin',
+            });
+            if (pref.signoutRescueEnabled && hasSegIn) {
+              triggers.push({
+                dueAt: scheduledMs + 15 * MINUTE,
+                variant: 'signout_rescue',
+                keyTag: 'rescue',
+              });
+            }
+          } else {
+            // low_noise: never disturb before shift; gently nudge missed sign-in (+5m) or rescue unclosed sign-out (+15m)
+            if (node.kind === 'in') {
+              triggers.push({
+                dueAt: scheduledMs + 5 * MINUTE,
+                variant: 'low_noise_in',
+                keyTag: 'low_in',
+              });
+            } else if (pref.signoutRescueEnabled && hasSegIn) {
+              triggers.push({
+                dueAt: scheduledMs + 15 * MINUTE,
+                variant: 'signout_rescue',
+                keyTag: 'rescue',
+              });
+            }
+          }
 
-          const prev = db.prepare('SELECT status, attempts, attempted_at FROM reminder_deliveries WHERE key = ?').get(key);
-          if (prev && (prev.status === 'sent' || prev.attempts >= 3 || currentMs - prev.attempted_at < MINUTE)) continue;
+          for (const trig of triggers) {
+            if (currentMs < trig.dueAt || currentMs >= trig.dueAt + WINDOW) continue;
+            const key = createHash('sha256')
+              .update(`${trig.keyTag}:${user.id}:${today}:${node.segmentIndex}:${node.kind}:${node.scheduledTime}`)
+              .digest('hex').slice(0, 40);
 
-          const card = buildPersonalCheckinCard(config, { node, dayNodes, date: today, key });
-          await deliver({
-            key,
-            userId: user.id,
-            openId: user.open_id,
-            type: 'checkin',
-            card,
-            meta: { date: today, segmentIndex: node.segmentIndex, kind: node.kind },
-          });
+            const prev = db.prepare('SELECT status, attempts, attempted_at FROM reminder_deliveries WHERE key = ?').get(key);
+            if (prev && (prev.status === 'sent' || prev.attempts >= 3 || currentMs - prev.attempted_at < MINUTE)) continue;
+
+            const card = buildPersonalCheckinCard(config, { node, dayNodes, date: today, key, variant: trig.variant });
+            await deliver({
+              key,
+              userId: user.id,
+              openId: user.open_id,
+              type: 'checkin',
+              card,
+              meta: { date: today, segmentIndex: node.segmentIndex, kind: node.kind, variant: trig.variant },
+            });
+          }
         }
       }
 

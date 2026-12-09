@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   MapPin, CheckCircle2, Clock, BookOpen, ShieldCheck, AlertCircle,
-  Armchair, CalendarOff, Sparkles, RefreshCw, Gem, Radio,
+  Armchair, CalendarOff, Sparkles, RefreshCw, Gem, Flame, Ticket, Users,
 } from 'lucide-react';
 import { api, acquirePosition, acquireNetworkType, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData, UserWorkstation } from '../types';
@@ -40,6 +40,12 @@ interface TodayPayload {
     today: {
       hours: number;
       ongoingHours: number;
+      projectedHours?: number;
+      percent?: number;
+      completedPercent?: number;
+      stage?: 'idle' | 'warming' | 'gathering' | 'full';
+      hint?: string;
+      bonusEggs?: number;
       eggs: number;
       tier: 'full' | 'partial' | 'none';
       eggLabel: string;
@@ -47,6 +53,21 @@ interface TodayPayload {
       rewardRmb: number;
       punchedCount: number;
       totalNodes: number;
+    };
+    cultivation?: {
+      streakDays: number;
+      realmTitle: string;
+      makeupCoupons: number;
+      spotPassStreak: number;
+      passesToNextCoupon: number;
+      passesPerCoupon: number;
+      focusStatus: string;
+      trust?: {
+        tier: 'high' | 'normal' | 'watch';
+        label: string;
+        multiplier: number;
+        reason: string;
+      };
     };
     month: {
       month: string;
@@ -56,12 +77,20 @@ interface TodayPayload {
       eggs: number;
       eggLabel: string;
       eggDecimal: number;
+      bonusEggs?: number;
       rewardRmb: number;
       fullDays: number;
       partialDays: number;
       qualifiedDays: number;
     };
   };
+  companionStats?: {
+    locationId: string;
+    locationShortName: string;
+    onlineCount: number;
+    selfOnline: boolean;
+    topFocusTags: Array<{ tag: string; count: number }>;
+  } | null;
   pendingSpotChecks?: Array<{
     id: string;
     date: string;
@@ -70,6 +99,8 @@ interface TodayPayload {
     expiresAt: string;
   }>;
 }
+
+const FOCUS_TAG_PRESETS = ['写论文', '调代码', '看文献', '做实验', '欢迎讨论', '专注勿扰'];
 
 export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   const [data, setData] = useState<TodayPayload | null>(null);
@@ -86,7 +117,9 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   const [reasonType, setReasonType] = useState('gps_drift');
   const [reasonDetail, setReasonDetail] = useState('');
   const [requestedTime, setRequestedTime] = useState('');
+  const [useCoupon, setUseCoupon] = useState(false);
   const [submittingAppeal, setSubmittingAppeal] = useState(false);
+  const [savingFocus, setSavingFocus] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -241,8 +274,15 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           networkType,
         };
       }
-      await api(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
-      onToast('在位抽查确认通过', 'success');
+      const res = await api<{ spotCheck: any }>(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
+      const sc = res.spotCheck;
+      if (sc?.couponAwarded) {
+        onToast(`✨ 灵气吸收成功！+${sc.bonusEggs || 0.05} 彩蛋灵石，并解锁 1 张「忘签补救符」！`, 'success');
+      } else if (Number(sc?.bonusEggs || 0) > 0) {
+        onToast(`✨ 灵气吸收成功！获赠 +${sc.bonusEggs} 彩蛋灵石`, 'success');
+      } else {
+        onToast('在位确认已提交', 'success');
+      }
       await load();
     } catch (e: any) {
       onToast(e.message || '抽查确认失败', 'error');
@@ -251,11 +291,27 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     }
   };
 
+  const handleSetFocusStatus = async (tag: string) => {
+    if (boot.session.previewing || savingFocus) return;
+    const current = data?.eggSummary?.cultivation?.focusStatus || '';
+    const next = current === tag ? '' : tag;
+    setSavingFocus(true);
+    try {
+      await api('/api/me/focus-status', { focusStatus: next }, 'PUT');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '状态更新失败', 'error');
+    } finally {
+      setSavingFocus(false);
+    }
+  };
+
   const openAppeal = (node: AttendanceNode) => {
     setAppealNode(node);
     setReasonType('gps_drift');
     setReasonDetail('');
     setRequestedTime(node.scheduledTime);
+    setUseCoupon(false);
   };
 
   const submitAppeal = async (e: React.FormEvent) => {
@@ -263,15 +319,20 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     if (!appealNode) return;
     setSubmittingAppeal(true);
     try {
-      await api('/api/corrections', {
+      const res = await api<{ correction: any }>('/api/corrections', {
         date: appealNode.date,
         segmentIndex: appealNode.segmentIndex,
         kind: appealNode.kind,
         reasonType,
         reasonDetail,
         requestedTime,
+        useCoupon,
       });
-      onToast('补签申诉已提交，等待组长或管理员审核', 'success');
+      if (res.correction?.status === 'approved') {
+        onToast('✨ 已使用「忘签补救符」自动补签通过，无需等待审核！', 'success');
+      } else {
+        onToast('补签申诉已提交，等待组长或管理员审核', 'success');
+      }
       setAppealNode(null);
       await load();
     } catch (err: any) {
@@ -308,28 +369,29 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
 
   return (
     <div className="checkin-wrap">
-      {/* Active Spot-Check Confirmation Card */}
+      {/* Active Mystery Encounter (Spot-Check) Card */}
       {data.pendingSpotChecks && data.pendingSpotChecks.length > 0 && (
-        <div className="ud-card" style={{ marginBottom: 12, borderColor: 'var(--amber)', background: 'var(--amber-bg)' }}>
+        <div className="ud-card" style={{ marginBottom: 12, borderColor: '#b388ff', background: 'linear-gradient(135deg, #f7f3ff 0%, #fff8eb 100%)' }}>
           <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 10 }}>
             {data.pendingSpotChecks.map(sc => (
               <div key={sc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14, color: 'var(--amber-ink)' }}>
-                    <Radio size={15} />
-                    <span>收到在位抽查 · 请在 {formatShanghaiTime(sc.expiresAt)} 前确认</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14, color: 'var(--purple-ink)' }}>
+                    <Sparkles size={15} />
+                    <span>秘境奇遇 · 天降灵气（{formatShanghaiTime(sc.expiresAt)} 前吸收）</span>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
-                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''}
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
+                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''} · 定位确认可得 +0.05 彩蛋灵石，满 3 次赠「忘签补救符」
                   </div>
                 </div>
                 <button
                   type="button"
                   className="ud-btn primary sm"
+                  style={{ background: '#7f3bf5', borderColor: '#7f3bf5' }}
                   disabled={confirmingSpotId === sc.id}
                   onClick={() => handleConfirmSpotCheck(sc.id)}
                 >
-                  {confirmingSpotId === sc.id ? '定位确认中…' : '立即定位确认在位'}
+                  <Gem size={13} />{confirmingSpotId === sc.id ? '吸收灵气中…' : '立即吸收灵气'}
                 </button>
               </div>
             ))}
@@ -348,6 +410,18 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               <strong style={{ fontSize: 15 }}>{data.user.name}</strong>
               {data.user.employeeNo && <span className="ud-tag gray">{data.user.employeeNo}</span>}
               {data.user.exemptAttendance && <span className="ud-tag purple">免签</span>}
+              {!data.user.exemptAttendance && data.eggSummary?.cultivation && (
+                <span className="ud-tag purple" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  <Flame size={11} />
+                  {data.eggSummary.cultivation.realmTitle}
+                  {data.eggSummary.cultivation.streakDays > 0 ? ` · 连修${data.eggSummary.cultivation.streakDays}天` : ''}
+                </span>
+              )}
+              {!data.user.exemptAttendance && (data.eggSummary?.cultivation?.makeupCoupons || 0) > 0 && (
+                <span className="ud-tag teal" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  <Ticket size={11} />补救符 ×{data.eggSummary?.cultivation?.makeupCoupons}
+                </span>
+              )}
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
               {data.today} 周{weekdayCn} · {primaryWs ? `${primaryWs.locationShortName} ${primaryWs.label}` : '暂未绑定主工位'}
@@ -582,46 +656,133 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               </div>
             </div>
 
-            {/* Today's 8h Progress Bar */}
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
-                <span style={{ color: 'var(--ink-secondary)' }}>
-                  今日已累计 <strong className="tabular" style={{ color: 'var(--ink-primary)' }}>{data.eggSummary.today.hours}h</strong>
-                  {data.eggSummary.today.ongoingHours > 0 && (
-                    <span style={{ color: 'var(--lark-blue)' }}>（进行中 +{data.eggSummary.today.ongoingHours}h）</span>
-                  )}
-                </span>
-                <span className="tabular" style={{ fontWeight: 600, color: data.eggSummary.today.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>
-                  {data.eggSummary.today.eggs > 0
-                    ? `今日已得 ${data.eggSummary.today.eggLabel} 颗（¥${data.eggSummary.today.rewardRmb}）`
-                    : '超过 2h 按时长比例折算'}
-                </span>
-              </div>
-              <div style={{ position: 'relative', height: 8, borderRadius: 99, background: 'var(--border-subtle)', overflow: 'hidden' }}>
-                <div
-                  style={{
-                    height: '100%',
-                    width: `${Math.min(100, (data.eggSummary.today.hours / 8) * 100)}%`,
-                    background: data.eggSummary.today.hours >= 8 ? 'var(--green)' : data.eggSummary.today.hours > 2 ? '#7f3bf5' : 'var(--lark-blue)',
-                    borderRadius: 99,
-                    transition: 'width 0.3s ease',
-                  }}
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 4 }} className="tabular">
-                <span>0h</span>
-                <span style={{ color: data.eggSummary.today.hours > 2 ? 'var(--purple-ink)' : undefined }}>2h · 起算线</span>
-                <span style={{ color: data.eggSummary.today.hours >= 4 ? 'var(--purple-ink)' : undefined }}>4h · 0.5颗</span>
-                <span style={{ color: data.eggSummary.today.hours >= 8 ? 'var(--green-ink)' : undefined }}>8h · 1颗(¥{data.eggSummary.unitRmb})</span>
-              </div>
-            </div>
+            {/* Today's Spirit Stone Charging Ring & Almost-There Nudge */}
+            {(() => {
+              const td = data.eggSummary.today;
+              const pct = td.percent ?? Math.min(100, Math.round((td.hours / 8) * 100));
+              const compPct = td.completedPercent ?? Math.min(100, Math.round((td.hours / 8) * 100));
+              const radius = 26;
+              const circ = 2 * Math.PI * radius;
+              const ringColor = pct >= 100 ? 'var(--green)' : td.stage === 'gathering' ? '#7f3bf5' : 'var(--lark-blue)';
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 14px', borderRadius: 10, background: 'var(--bg-sidebar)' }}>
+                  <div style={{ position: 'relative', width: 64, height: 64, flexShrink: 0 }}>
+                    <svg width="64" height="64" viewBox="0 0 64 64" style={{ transform: 'rotate(-90deg)' }}>
+                      <circle cx="32" cy="32" r={radius} fill="none" stroke="var(--border-subtle)" strokeWidth="6" />
+                      {pct > compPct && (
+                        <circle
+                          cx="32" cy="32" r={radius} fill="none"
+                          stroke={ringColor} strokeOpacity="0.28" strokeWidth="6" strokeLinecap="round"
+                          strokeDasharray={circ}
+                          strokeDashoffset={circ * (1 - pct / 100)}
+                        />
+                      )}
+                      <circle
+                        cx="32" cy="32" r={radius} fill="none"
+                        stroke={ringColor} strokeWidth="6" strokeLinecap="round"
+                        strokeDasharray={circ}
+                        strokeDashoffset={circ * (1 - compPct / 100)}
+                        style={{ transition: 'stroke-dashoffset 0.35s ease' }}
+                      />
+                    </svg>
+                    <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                      <Gem size={14} color={ringColor} />
+                      <span className="tabular" style={{ fontSize: 11, fontWeight: 700, color: 'var(--ink-primary)', lineHeight: 1.1, marginTop: 1 }}>{pct}%</span>
+                    </div>
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        今日已锁定 <strong className="tabular" style={{ color: 'var(--ink-primary)' }}>{td.hours}h</strong>
+                        {td.ongoingHours > 0 && (
+                          <span style={{ color: 'var(--lark-blue)' }}>（修炼中 +{td.ongoingHours}h）</span>
+                        )}
+                      </span>
+                      <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: td.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>
+                        {td.eggs > 0 ? `${td.eggLabel} 颗（¥${td.rewardRmb}）` : '0 颗'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, fontWeight: 500, color: td.stage === 'full' ? 'var(--green-ink)' : 'var(--purple-ink)', marginTop: 5, lineHeight: 1.45 }}>
+                      {td.hint || '超过 2h 按时长比例折算，满 8h 聚满 1 颗'}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--ink-tertiary)', marginTop: 6 }} className="tabular">
+                      <span>0h</span>
+                      <span style={{ color: (td.projectedHours ?? td.hours) > 2 ? 'var(--purple-ink)' : undefined }}>2h 起算</span>
+                      <span style={{ color: (td.projectedHours ?? td.hours) >= 4 ? 'var(--purple-ink)' : undefined }}>4h 半颗</span>
+                      <span style={{ color: (td.projectedHours ?? td.hours) >= 8 ? 'var(--green-ink)' : undefined }}>8h 满颗(¥{data.eggSummary.unitRmb})</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
               <span className="ud-tag green">满8h(1颗) ×{data.eggSummary.month.fullDays}</span>
               <span className="ud-tag purple">比例折算(&gt;2h) ×{data.eggSummary.month.partialDays}</span>
+              {(data.eggSummary.month.bonusEggs || 0) > 0 && (
+                <span className="ud-tag amber">奇遇彩蛋 +{data.eggSummary.month.bonusEggs}颗</span>
+              )}
+              {data.eggSummary.cultivation && (
+                <span className="ud-tag teal">
+                  再过 {data.eggSummary.cultivation.passesToNextCoupon} 次奇遇赠补救符
+                </span>
+              )}
               <span style={{ marginLeft: 'auto', color: 'var(--ink-secondary)' }} className="tabular">
                 本月共 {data.eggSummary.month.totalHours}h
               </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightweight Companion Atmosphere & Focus Status Card */}
+      {data.companionStats && !data.user.exemptAttendance && (
+        <div className="ud-card" style={{ marginBottom: 14 }}>
+          <div className="ud-card-body" style={{ padding: '12px 14px', display: 'grid', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                <Users size={15} color="var(--lark-blue)" />
+                <span>
+                  {data.companionStats.onlineCount > 0 ? (
+                    <>当前 <strong>{data.companionStats.locationShortName}</strong> 有 <strong className="tabular" style={{ color: 'var(--lark-blue)' }}>{data.companionStats.onlineCount}</strong> 位同门正在工位修炼</>
+                  ) : (
+                    <>当前 <strong>{data.companionStats.locationShortName}</strong> 静悄悄的，抢先开启今日修炼吧</>
+                  )}
+                </span>
+              </div>
+              {data.companionStats.topFocusTags.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {data.companionStats.topFocusTags.map(t => (
+                    <span key={t.tag} className="ud-tag gray">{t.tag} ×{t.count}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>我的今日状态：</span>
+              {FOCUS_TAG_PRESETS.map(tag => {
+                const active = data.eggSummary?.cultivation?.focusStatus === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    disabled={savingFocus}
+                    onClick={() => handleSetFocusStatus(tag)}
+                    style={{
+                      border: `1px solid ${active ? 'var(--lark-blue)' : 'var(--border-card)'}`,
+                      background: active ? 'var(--blue-bg)' : 'var(--bg-surface)',
+                      color: active ? 'var(--lark-blue)' : 'var(--ink-secondary)',
+                      borderRadius: 99,
+                      padding: '2px 9px',
+                      fontSize: 11,
+                      fontWeight: active ? 600 : 400,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -672,12 +833,32 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           <>
             <button type="button" className="ud-btn" onClick={() => setAppealNode(null)}>取消</button>
             <button type="submit" form="appeal-form" className="ud-btn primary" disabled={submittingAppeal}>
-              {submittingAppeal ? '提交中…' : '提交审核'}
+              {submittingAppeal ? '提交中…' : useCoupon ? '使用补救符立即通过' : '提交审核'}
             </button>
           </>
         }
       >
         <form id="appeal-form" onSubmit={submitAppeal}>
+          {(data.eggSummary?.cultivation?.makeupCoupons || 0) > 0 && (
+            <div style={{ marginBottom: 14, padding: '10px 12px', borderRadius: 8, background: 'var(--purple-bg)', border: '1px solid #d9c2ff' }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={useCoupon}
+                  onChange={e => setUseCoupon(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--purple-ink)' }}>
+                    使用 1 张「忘签补救符」（当前剩余 {data.eggSummary?.cultivation?.makeupCoupons} 张）
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                    立即自动核验通过并恢复该节点工时，免等待审核、零打扰老师（记录同步留档）。
+                  </div>
+                </div>
+              </label>
+            </div>
+          )}
           <div className="ud-field">
             <label className="ud-field-label">申诉原因</label>
             <select className="ud-select" value={reasonType} onChange={e => setReasonType(e.target.value)}>

@@ -24,6 +24,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending'>('all');
   const [items, setItems] = useState<any[]>([]);
   const [spotChecks, setSpotChecks] = useState<any[]>([]);
+  const [trustMap, setTrustMap] = useState<Record<string, { tier: string; label: string; multiplier: number; reason: string }>>({});
   const [spotTargetUserId, setSpotTargetUserId] = useState('');
   const [triggeringSpot, setTriggeringSpot] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -49,11 +50,12 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       const q = statusFilter === 'pending' ? '?status=pending' : '';
       const [cRes, sRes, uRes] = await Promise.all([
         api<{ corrections: any[] }>(`/api/corrections${q}`),
-        api<{ spotChecks: any[] }>('/api/spot-checks'),
+        api<{ spotChecks: any[]; trustMap?: Record<string, any> }>('/api/spot-checks'),
         isManager ? api<{ users: UserProfile[] }>('/api/users') : Promise.resolve({ users: [] }),
       ]);
       setItems(cRes.corrections);
       setSpotChecks(sRes.spotChecks || []);
+      setTrustMap(sRes.trustMap || {});
       setUsers(uRes.users);
       if (!mUserId && uRes.users.length > 0) setMUserId(uRes.users[0].id);
       if (!spotTargetUserId && uRes.users.length > 0) setSpotTargetUserId(uRes.users[0].id);
@@ -131,7 +133,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           补签与异常申诉（{items.length}）
         </button>
         <button className={`ud-tab ${tab === 'spotChecks' ? 'active' : ''}`} onClick={() => setTab('spotChecks')}>
-          <Radio size={13} style={{ marginRight: 4, verticalAlign: -2 }} />在位抽查记录（{spotChecks.length}）
+          <Radio size={13} style={{ marginRight: 4, verticalAlign: -2 }} />在位抽查 · 秘境奇遇（{spotChecks.length}）
         </button>
       </div>
 
@@ -151,7 +153,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                 <Radio size={13} />{triggeringSpot ? '发送中…' : '立即发起在位抽查'}
               </button>
               <span style={{ fontSize: 12, color: 'var(--ink-secondary)', marginLeft: 'auto' }}>
-                自动随机抽查概率可在「成员与工位 → 管理分组」中按组配置
+                自动抽查按信用自适应（高信用 0.35× 低打扰 · 异常样本 1.8× 重点核验）
               </span>
             </div>
           )}
@@ -180,6 +182,16 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                       <td>
                         <strong>{sc.userName}</strong>
                         {sc.employeeNo && <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{sc.employeeNo}</div>}
+                        {trustMap[sc.userId] && (
+                          <div style={{ marginTop: 3 }}>
+                            <span
+                              className={`ud-tag ${trustMap[sc.userId].tier === 'high' ? 'green' : trustMap[sc.userId].tier === 'watch' ? 'amber' : 'gray'}`}
+                              title={trustMap[sc.userId].reason}
+                            >
+                              {trustMap[sc.userId].label}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td>
                         <div className="tabular" style={{ fontWeight: 500 }}>{sc.date} · 第 {sc.segmentIndex + 1} 段</div>
@@ -195,6 +207,12 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                       </td>
                       <td>
                         <span className={`ud-tag ${st.tone}`}>{st.label}</span>
+                        {sc.bonusEggs > 0 && (
+                          <div style={{ marginTop: 3, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            <span className="ud-tag purple">+{sc.bonusEggs} 彩蛋灵石</span>
+                            {sc.couponAwarded && <span className="ud-tag teal">赠补救符</span>}
+                          </div>
+                        )}
                         {sc.respondedAt && (
                           <div className="tabular" style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 2 }}>
                             确认于 {formatShanghaiTime(sc.respondedAt)}
@@ -301,6 +319,11 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                   </td>
                   <td>
                     <StatusTag status={item.status} />
+                    {item.usedCoupon && (
+                      <div style={{ marginTop: 3 }}>
+                        <span className="ud-tag purple">忘签补救符自核</span>
+                      </div>
+                    )}
                     {item.reviewerName && (
                       <div style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 3 }}>
                         {item.reviewerName} · {formatShanghaiDateTime(item.reviewedAt)}

@@ -65,6 +65,15 @@ function ensureMigrations(db) {
   ensureColumn(db, 'spot_checks', 'network_type', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'spot_checks', 'network_anomaly', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'spot_checks', 'network_anomaly_reason', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'spot_checks', 'bonus_eggs', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'spot_checks', 'coupon_awarded', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'makeup_coupons', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'spot_pass_streak', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'focus_status', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'users', 'focus_status_date', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'correction_requests', 'used_coupon', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'reminder_preferences', 'reminder_mode', "TEXT NOT NULL DEFAULT 'low_noise'");
+  ensureColumn(db, 'reminder_preferences', 'signout_rescue_enabled', 'INTEGER NOT NULL DEFAULT 1');
 }
 
 export function withTransaction(db, fn) {

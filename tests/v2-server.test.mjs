@@ -265,6 +265,20 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     const listScRes = await req('/api/spot-checks');
     assert.equal(listScRes.status, 200);
     assert.ok(listScRes.data.spotChecks.some(c => c.id === trigRes.data.spotCheck.id));
+    assert.ok(listScRes.data.trustMap && listScRes.data.trustMap['demo-stu1']);
+
+    // 13. Focus status pill & Spirit Stone cultivation ring / companion stats on /api/checkin/today
+    const focusRes = await req('/api/me/focus-status', {
+      method: 'PUT',
+      body: { focusStatus: '写论文' },
+    });
+    assert.equal(focusRes.status, 200);
+    assert.equal(focusRes.data.focusStatus, '写论文');
+
+    const todayAfterFocus = await req('/api/checkin/today');
+    assert.equal(todayAfterFocus.status, 200);
+    assert.equal(todayAfterFocus.data.eggSummary.cultivation.focusStatus, '写论文');
+    assert.ok(typeof todayAfterFocus.data.eggSummary.today.hint === 'string' && todayAfterFocus.data.eggSummary.today.hint.length > 0);
   } finally {
     await srv.close();
   }

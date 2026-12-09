@@ -93,16 +93,43 @@ export function IntegrationPage({ boot, onToast }: Props) {
             <form onSubmit={handleSavePrefs} style={{ display: 'grid', gap: 14, maxWidth: 560 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
                 <input type="checkbox" checked={prefs.checkinEnabled} onChange={e => setPrefs({ ...prefs, checkinEnabled: e.target.checked })} />
-                <span>签到 / 签退前发送飞书互动卡片提醒（已请假 / 上课中 / 已签到自动跳过）</span>
+                <span>开启飞书互动卡片提醒（已请假 / 上课中 / 已签到自动静默）</span>
               </label>
 
-              <div className="ud-field" style={{ marginBottom: 0 }}>
-                <label className="ud-field-label">提前多久提醒</label>
-                <select className="ud-select" style={{ width: 180 }} value={prefs.beforeMinutes} onChange={e => setPrefs({ ...prefs, beforeMinutes: Number(e.target.value) })}>
-                  <option value={15}>提前 15 分钟</option>
-                  <option value={30}>提前 30 分钟</option>
-                </select>
-              </div>
+              {prefs.checkinEnabled && (
+                <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'grid', gap: 10 }}>
+                  <div className="ud-field" style={{ marginBottom: 0 }}>
+                    <label className="ud-field-label">打扰策略</label>
+                    <select
+                      className="ud-select"
+                      value={prefs.reminderMode || 'low_noise'}
+                      onChange={e => setPrefs({ ...prefs, reminderMode: e.target.value })}
+                    >
+                      <option value="low_noise">低打扰模式（推荐）：平时不提前推，仅签到过点 5 分钟未签时轻提醒</option>
+                      <option value="standard">常规模式：每次签到 / 签退前按设定时间提前提醒</option>
+                    </select>
+                  </div>
+
+                  {prefs.reminderMode === 'standard' && (
+                    <div className="ud-field" style={{ marginBottom: 0 }}>
+                      <label className="ud-field-label">提前多久提醒</label>
+                      <select className="ud-select" style={{ width: 180 }} value={prefs.beforeMinutes} onChange={e => setPrefs({ ...prefs, beforeMinutes: Number(e.target.value) })}>
+                        <option value={15}>提前 15 分钟</option>
+                        <option value={30}>提前 30 分钟</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={prefs.signoutRescueEnabled !== false}
+                      onChange={e => setPrefs({ ...prefs, signoutRescueEnabled: e.target.checked })}
+                    />
+                    <span>开启「防白干签退提醒」（已签到但超过签退时间 15 分钟未签退时，推一次提醒锁定灵石）</span>
+                  </label>
+                </div>
+              )}
 
               {boot.session.role !== 'user' && (
                 <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'grid', gap: 10 }}>

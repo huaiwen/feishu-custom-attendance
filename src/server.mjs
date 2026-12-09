@@ -24,7 +24,7 @@ import {
   evaluateUserDayNodes, loadRecordsAndCorrections, submitPunch,
   createCorrectionRequest, reviewCorrectionRequest, adminDirectCorrect,
   buildAttendanceReport, buildDashboard, formatReportCsv, formatEggsCsv,
-  buildUserEggSummary, buildUserMonthlyCalendar, csvCell,
+  buildUserEggSummary, buildBaseCompanionStats, buildUserMonthlyCalendar, csvCell,
   MEMBER_TYPE_LABELS, CORRECTION_REASONS,
 } from './services/attendance.mjs';
 import {
@@ -36,7 +36,7 @@ import {
 } from './services/reminders.mjs';
 import {
   extractClientIp, getLocationObservedSubnets, getUserPendingSpotChecks,
-  listSpotChecks, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck,
+  listSpotChecks, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck, computeUserTrustProfile,
 } from './services/presence.mjs';
 import {
   createFeishuSdkApi, createWorkflowService, approvalLink, workflowLedgerUrl, formatApprovalArchiveFields,
@@ -1190,6 +1190,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         `).all(user.id, today);
 
         const eggSummary = buildUserEggSummary(db, user, nowDate);
+        const companionStats = buildBaseCompanionStats(db, user, nodes, nowDate);
         const pendingSpotChecks = getUserPendingSpotChecks(db, user.id, nowDate);
 
         return json(200, {
@@ -1208,8 +1209,22 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           schedule: daySchedule,
           nodes,
           eggSummary,
+          companionStats,
           pendingSpotChecks,
         });
+      }
+
+      if (url.pathname === '/api/me/focus-status' && req.method === 'PUT') {
+        requireAuth(session);
+        const body = await readJsonBody(req);
+        const targetUserId = config.mode === 'demo' && body.userId ? body.userId : session.userId;
+        assert(Boolean(targetUserId), '当前账号未绑定员工档案', 403);
+        const focusStatus = cleanText(body.focusStatus || '', '专注状态', 12);
+        const today = clockParts(new Date(nowMs)).date;
+        const nowIso = new Date(nowMs).toISOString();
+        db.prepare('UPDATE users SET focus_status = ?, focus_status_date = ?, updated_at = ? WHERE id = ?')
+          .run(focusStatus, focusStatus ? today : '', nowIso, targetUserId);
+        return json(200, { focusStatus });
       }
 
       if (url.pathname === '/api/reminders/punch' && req.method === 'GET') {
@@ -1275,13 +1290,21 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       // ============ In-Seat Spot Checks ============
       if (url.pathname === '/api/spot-checks' && req.method === 'GET') {
         requireAuth(session);
-        const visibleIds = new Set(getVisibleUsers(db, session).map(u => u.id));
+        const visibleList = getVisibleUsers(db, session);
+        const visibleIds = new Set(visibleList.map(u => u.id));
         const checks = listSpotChecks(db, {
           visibleUserIds: visibleIds,
           date: url.searchParams.get('date') || '',
           status: url.searchParams.get('status') || '',
         });
-        return json(200, { spotChecks: checks });
+        const nowDate = new Date(nowMs);
+        const trustMap = {};
+        if (isManager(session)) {
+          for (const u of visibleList) {
+            trustMap[u.id] = computeUserTrustProfile(db, u.id, nowDate);
+          }
+        }
+        return json(200, { spotChecks: checks, trustMap });
       }
 
       if (url.pathname === '/api/spot-checks/trigger' && req.method === 'POST') {
@@ -1381,6 +1404,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             locationName: c.location_name,
             workstationLabel: c.workstation_label,
             status: c.status,
+            usedCoupon: Boolean(c.used_coupon),
             reviewerName: c.reviewer_name || '',
             reviewNote: c.review_note || '',
             reviewedAt: c.reviewed_at,
@@ -1398,7 +1422,9 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const applicant = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(uid);
         assert(Boolean(applicant), '成员不存在', 404);
         const created = createCorrectionRequest(db, applicant, body, new Date(nowMs));
-        void reminders.notifyCorrectionSubmitted(created, applicant).catch(() => {});
+        if (created.status === 'pending') {
+          void reminders.notifyCorrectionSubmitted(created, applicant).catch(() => {});
+        }
         return json(200, { correction: created });
       }
 

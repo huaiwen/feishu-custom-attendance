@@ -16,6 +16,7 @@ import { createReminderService } from '../src/services/reminders.mjs';
 import { createWorkflowService } from '../src/services/workflows.mjs';
 import {
   evaluateNetworkContext, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck, getVoidedSegmentKeys,
+  computeUserTrustProfile,
 } from '../src/services/presence.mjs';
 
 const actor = { userId: 'demo-admin', name: '张老师（演示）' };
@@ -251,12 +252,13 @@ test('请假审批自动免登 + 未匹配成员审批不再静默丢弃且同�
   assert.equal(rep.totals.missing, 0);
   assert.equal(rep.totals.onLeave, 2);
 
-  // Test 230013 circuit breaker on reminders
+  // Test low-noise mode silence before shift + 230013 circuit breaker at +5m post-start
   let sendAttempts = 0;
+  let fakeNow = Date.parse('2026-12-10T08:46:00+08:00');
   const rem = createReminderService({
     db,
     config,
-    now: () => Date.parse('2026-12-10T08:46:00+08:00'),
+    now: () => fakeNow,
     sendCard: async () => {
       sendAttempts++;
       const err = new Error('发送失败（错误码 230013）');
@@ -264,6 +266,10 @@ test('请假审批自动免登 + 未匹配成员审批不再静默丢弃且同�
       throw err;
     },
   });
+  await rem.run();
+  assert.equal(sendAttempts, 0); // low_noise stays completely silent before 09:00!
+
+  fakeNow = Date.parse('2026-12-10T09:06:00+08:00');
   await rem.run();
   assert.equal(sendAttempts, 1);
   assert.equal(db.prepare('SELECT app_reachable FROM users WHERE id = ?').get(u.id).app_reachable, 'out_of_scope');
@@ -427,4 +433,105 @@ test('零硬件网络环境异常判定与在位抽查作废链路', async () =>
 
   const voided = getVoidedSegmentKeys(db, [stu.id], '2026-12-10', '2026-12-10');
   assert.equal(voided.has(`${stu.id}:2026-12-10:0`), true);
+  assert.equal(reviewed.bonusEggs, 0);
+});
+
+test('秘境奇遇奖励、忘签补救符免审批自核、信用自适应权重与防白干签退提醒', async () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
+  const loc = db.prepare('SELECT * FROM locations WHERE id = ?').get('loc-imu-cs');
+  const config = { mode: 'feishu', baseUrl: 'https://14.103.72.107:8443', appId: 'cli_test', remindersEnabled: true, adminOpenIds: [] };
+
+  // 1. Pass 3 spot checks -> earn +0.05 bonus each and unlock 1 makeup coupon on the 3rd pass
+  for (let i = 0; i < 3; i++) {
+    const d = `2026-12-0${i + 1}`;
+    const sc = await triggerSpotCheck(db, {
+      config: { mode: 'demo', baseUrl: config.baseUrl },
+      sendCard: null,
+      actor,
+      user: stu,
+      date: d,
+      segmentIndex: 0,
+      segment: { locationId: loc.id, locationName: loc.name, workstationLabel: 'IMU-A1' },
+      windowMin: 15,
+      triggerMode: 'auto',
+      now: new Date(`${d}T10:00:00+08:00`),
+    });
+    const res = await confirmSpotCheck(db, {
+      config: { mode: 'demo', baseUrl: config.baseUrl },
+      updateCard: null,
+      userId: stu.id,
+      spotCheckId: sc.id,
+      locationPayload: {
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        accuracy: 10,
+        coordinateSystem: 'gcj02',
+        locatedAt: `${d}T10:02:00+08:00`,
+      },
+      clientIp: '202.207.12.88',
+      networkType: 'wifi',
+      now: new Date(`${d}T10:02:00+08:00`),
+    });
+    assert.equal(res.bonusEggs, 0.05);
+    assert.equal(res.couponAwarded, i === 2);
+  }
+  const afterCoupons = db.prepare('SELECT makeup_coupons, spot_pass_streak FROM users WHERE id = ?').get(stu.id);
+  assert.equal(afterCoupons.makeup_coupons, 1);
+  assert.equal(afterCoupons.spot_pass_streak, 3);
+
+  // 2. Spend 1 makeup coupon -> auto-approves correction & restores punch without admin review
+  const corr = createCorrectionRequest(db, stu, {
+    date: '2026-12-08',
+    segmentIndex: 0,
+    kind: 'in',
+    reasonType: 'forgot',
+    reasonDetail: '忘记点了，用补救符恢复',
+    requestedTime: '08:58',
+    useCoupon: true,
+  }, new Date('2026-12-09T10:00:00+08:00'));
+  assert.equal(corr.status, 'approved');
+  assert.equal(corr.used_coupon, 1);
+  assert.equal(db.prepare('SELECT makeup_coupons FROM users WHERE id = ?').get(stu.id).makeup_coupons, 0);
+
+  // 3. Adaptive trust profile: 5 clean days -> high trust (0.35x); network anomaly -> watch (1.8x)
+  for (let d = 1; d <= 5; d++) {
+    const dateStr = `2026-12-0${d}`;
+    db.prepare(`
+      INSERT OR REPLACE INTO punch_records(
+        id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
+        punched_at, status, location_id, location_name, workstation_label, source, network_anomaly, created_at
+      ) VALUES (?, ?, ?, ?, 0, 'in', '09:00', '12:00', ?, 'normal', ?, ?, 'IMU-A1', 'demo', 0, ?)
+    `).run(`p-clean-${d}`, stu.id, stu.group_id || '', dateStr, `${dateStr}T08:55:00+08:00`, loc.id, loc.name, `${dateStr}T08:55:00+08:00`);
+  }
+  const highTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-10T10:00:00+08:00'));
+  assert.equal(highTrust.tier, 'high');
+  assert.equal(highTrust.multiplier, 0.35);
+
+  db.prepare("UPDATE punch_records SET network_anomaly = 1 WHERE id = 'p-clean-5'").run();
+  const watchTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-10T10:00:00+08:00'));
+  assert.equal(watchTrust.tier, 'watch');
+  assert.equal(watchTrust.multiplier, 1.8);
+
+  // 4. Low-noise sign-out rescue fires at +15m ONLY when signed in without signing out
+  db.prepare(`
+    INSERT OR REPLACE INTO punch_records(
+      id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
+      punched_at, status, location_id, location_name, workstation_label, source, network_anomaly, created_at
+    ) VALUES ('p-rescue-in', ?, ?, '2026-12-10', 0, 'in', '09:00', '12:00', '2026-12-10T08:58:00+08:00', 'normal', ?, ?, 'IMU-A1', 'feishu', 0, '2026-12-10T08:58:00+08:00')
+  `).run(stu.id, stu.group_id || '', loc.id, loc.name);
+
+  const sentCards = [];
+  const rem = createReminderService({
+    db,
+    config,
+    now: () => Date.parse('2026-12-10T12:16:00+08:00'),
+    sendCard: async ({ openId, card }) => {
+      sentCards.push({ openId, title: card.header?.title?.content });
+      return 'msg_rescue_1';
+    },
+  });
+  await rem.run();
+  const rescue = sentCards.find(c => c.openId === stu.open_id);
+  assert.ok(rescue && rescue.title.includes('防白干提醒'));
 });

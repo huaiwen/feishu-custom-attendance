@@ -4,6 +4,76 @@ import { assert, cleanNumber, cleanText } from './errors.mjs';
 import { clockParts, evaluateLocation, timeToMinutes } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
 
+export const SPOT_CHECK_BONUS_EGGS = 0.05;
+export const PASSES_PER_COUPON = 3;
+
+export function computeUserTrustProfile(db, userId, now = new Date()) {
+  const today = clockParts(now).date;
+  const fromDate = new Date(`${today}T12:00:00Z`);
+  fromDate.setUTCDate(fromDate.getUTCDate() - 13);
+  const from = fromDate.toISOString().slice(0, 10);
+
+  const punchStats = db.prepare(`
+    SELECT
+      COUNT(DISTINCT date) AS punched_days,
+      SUM(CASE WHEN network_anomaly = 1 THEN 1 ELSE 0 END) AS net_anomalies
+    FROM punch_records
+    WHERE user_id = ? AND date >= ? AND date <= ?
+  `).get(userId, from, today) || { punched_days: 0, net_anomalies: 0 };
+
+  const spotStats = db.prepare(`
+    SELECT
+      SUM(CASE WHEN status IN ('missed', 'voided') THEN 1 ELSE 0 END) AS bad_spots,
+      SUM(CASE WHEN network_anomaly = 1 THEN 1 ELSE 0 END) AS spot_net_anomalies,
+      SUM(CASE WHEN status = 'passed' THEN 1 ELSE 0 END) AS passed_spots
+    FROM spot_checks
+    WHERE user_id = ? AND date >= ? AND date <= ?
+  `).get(userId, from, today) || { bad_spots: 0, spot_net_anomalies: 0, passed_spots: 0 };
+
+  const punchedDays = Number(punchStats.punched_days || 0);
+  const netAnomalies = Number(punchStats.net_anomalies || 0) + Number(spotStats.spot_net_anomalies || 0);
+  const badSpots = Number(spotStats.bad_spots || 0);
+  const passedSpots = Number(spotStats.passed_spots || 0);
+
+  if (netAnomalies >= 1 || badSpots >= 1) {
+    const parts = [];
+    if (netAnomalies >= 1) parts.push(`近14天网络异常 ${netAnomalies} 次`);
+    if (badSpots >= 1) parts.push(`抽查超时/作废 ${badSpots} 次`);
+    return {
+      tier: 'watch',
+      label: '重点核验',
+      multiplier: 1.8,
+      punchedDays,
+      netAnomalies,
+      badSpots,
+      passedSpots,
+      reason: parts.join('，'),
+    };
+  }
+  if (punchedDays >= 5) {
+    return {
+      tier: 'high',
+      label: '高信用·低打扰',
+      multiplier: 0.35,
+      punchedDays,
+      netAnomalies: 0,
+      badSpots: 0,
+      passedSpots,
+      reason: `近14天稳定出勤 ${punchedDays} 天且无异常，抽查频率已自动下调`,
+    };
+  }
+  return {
+    tier: 'normal',
+    label: '标准信用',
+    multiplier: 1.0,
+    punchedDays,
+    netAnomalies: 0,
+    badSpots: 0,
+    passedSpots,
+    reason: '按分组基准抽查概率执行',
+  };
+}
+
 // ======================== Network Environment Detection ========================
 
 export function extractClientIp(req) {
@@ -173,16 +243,20 @@ export function buildSpotCheckCard(config, sc) {
 
   const passed = sc.status === 'passed';
   const missed = sc.status === 'missed' || sc.status === 'voided';
-  const title = passed ? '在位抽查 · 已确认' : missed ? '在位抽查 · 已超时' : '📍 在位抽查确认';
-  const template = passed ? 'green' : missed ? 'orange' : 'blue';
+  const title = passed
+    ? '✨ 秘境奇遇 · 灵气已吸收'
+    : missed
+      ? '秘境奇遇 · 灵气已飘走'
+      : '✨ 秘境奇遇 · 天降灵气';
+  const template = passed ? 'green' : missed ? 'orange' : 'purple';
   const lines = [
     `日期：${sc.date}`,
-    `基地工位：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
+    `修炼基地：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
     passed
-      ? `核验结果：已确认在位（距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}）`
+      ? `吸收成功！距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}${Number(sc.bonus_eggs || 0) > 0 ? `\n🎁 获赠 +${Number(sc.bonus_eggs)} 彩蛋灵石` : ''}${sc.coupon_awarded ? '\n🎉 已集满 3 次奇遇，额外解锁 1 张「忘签补救符」！' : ''}`
       : missed
-        ? `截止时间：${deadline}（未在窗口内确认，如有外出请向组长说明）`
-        : `请在 ${deadline} 前点击下方按钮完成定位与网络确认。`,
+        ? `截止 ${deadline} 未吸收，本缕奇遇灵气已飘走（若当时临时外出请向组长说明）。`
+        : `检测到你正在工位专心修炼，请在 ${deadline} 前点击下方按钮吸收天降灵气（同步完成在位确认）。\n通过可获 +${SPOT_CHECK_BONUS_EGGS} 彩蛋灵石，集满 ${PASSES_PER_COUPON} 次自动获赠 1 张「忘签补救符」！`,
   ];
 
   const targetUrl = `${config.baseUrl}/#spotcheck=${encodeURIComponent(sc.id)}`;
@@ -198,7 +272,7 @@ export function buildSpotCheckCard(config, sc) {
         { tag: 'div', text: { tag: 'plain_text', content: lines.join('\n') } },
         ...(!passed && !missed ? [{
           tag: 'button',
-          text: { tag: 'plain_text', content: '立即定位确认在位' },
+          text: { tag: 'plain_text', content: '立即吸收灵气（定位确认）' },
           type: 'primary_filled',
           width: 'fill',
           size: 'large',
@@ -268,6 +342,8 @@ export function formatSpotCheckRow(row, userName = '') {
     networkType: row.network_type || '',
     networkAnomaly: Boolean(row.network_anomaly),
     networkAnomalyReason: row.network_anomaly_reason || '',
+    bonusEggs: Number(row.bonus_eggs || 0),
+    couponAwarded: Boolean(row.coupon_awarded),
     note: row.note || '',
   };
 }
@@ -380,16 +456,32 @@ export async function confirmSpotCheck(db, { config, updateCard, userId, spotChe
   });
 
   const nowIso = now.toISOString();
+  const bonusEggs = net.networkAnomaly ? 0 : SPOT_CHECK_BONUS_EGGS;
+  let couponAwarded = 0;
+
+  if (!net.networkAnomaly) {
+    const uRow = db.prepare('SELECT spot_pass_streak, makeup_coupons FROM users WHERE id = ?').get(userId);
+    const nextStreak = Number(uRow?.spot_pass_streak || 0) + 1;
+    if (nextStreak % PASSES_PER_COUPON === 0) {
+      couponAwarded = 1;
+      db.prepare('UPDATE users SET spot_pass_streak = ?, makeup_coupons = makeup_coupons + 1, updated_at = ? WHERE id = ?')
+        .run(nextStreak, nowIso, userId);
+    } else {
+      db.prepare('UPDATE users SET spot_pass_streak = ?, updated_at = ? WHERE id = ?')
+        .run(nextStreak, nowIso, userId);
+    }
+  }
+
   db.prepare(`
     UPDATE spot_checks
     SET status = 'passed', responded_at = ?, distance_meters = ?, accuracy_meters = ?,
         client_ip = ?, client_subnet = ?, network_type = ?, network_anomaly = ?, network_anomaly_reason = ?,
-        updated_at = ?
+        bonus_eggs = ?, coupon_awarded = ?, updated_at = ?
     WHERE id = ?
   `).run(
     nowIso, distance, accuracy,
     net.clientIp, net.clientSubnet, net.networkType, net.networkAnomaly ? 1 : 0, net.networkAnomalyReason,
-    nowIso, spotCheckId,
+    bonusEggs, couponAwarded, nowIso, spotCheckId,
   );
 
   const updated = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
@@ -407,8 +499,8 @@ export function reviewSpotCheck(db, { actor, spotCheckId, action, note = '' }) {
   assert(Boolean(sc), '抽查记录不存在', 404);
   const cleanNote = cleanText(note, '处理说明', 200);
   const nowIso = new Date().toISOString();
-  db.prepare('UPDATE spot_checks SET status = ?, note = ?, updated_at = ? WHERE id = ?')
-    .run(action, cleanNote, nowIso, spotCheckId);
+  db.prepare('UPDATE spot_checks SET status = ?, bonus_eggs = CASE WHEN ? = \'voided\' THEN 0 ELSE bonus_eggs END, note = ?, updated_at = ? WHERE id = ?')
+    .run(action, action, cleanNote, nowIso, spotCheckId);
 
   const actionLabel = action === 'voided' ? '确认不在位（作废本段工时）' : action === 'excused' ? '标记合理（免扣工时）' : '人工标记通过';
   writeAuditLog(db, {
@@ -461,6 +553,11 @@ export async function runAutoSpotChecks(db, { config, sendCard, now = new Date()
     const daySchedule = resolveUserDaySchedule(user, today, ctx);
     if (daySchedule.isRestDay || daySchedule.exempt) continue;
 
+    const trust = computeUserTrustProfile(db, user.id, now);
+    const effectiveProb = grp.spot_check_prob > 0
+      ? Math.min(95, Math.max(5, Math.round(grp.spot_check_prob * trust.multiplier)))
+      : 0;
+
     for (const seg of daySchedule.segments) {
       if (existingChecks.has(`${user.id}:${seg.segmentIndex}`)) continue;
       const inRec = punchMap.get(`${user.id}:${seg.segmentIndex}:in`);
@@ -472,7 +569,7 @@ export async function runAutoSpotChecks(db, { config, sendCard, now = new Date()
       if (endMin <= startMin) continue;
 
       const probRoll = deterministicUnit(`spot-prob:${user.id}:${today}:${seg.segmentIndex}`) * 100;
-      if (probRoll >= grp.spot_check_prob) continue;
+      if (probRoll >= effectiveProb) continue;
 
       const minuteRoll = deterministicUnit(`spot-min:${user.id}:${today}:${seg.segmentIndex}`);
       const targetMin = Math.floor(startMin + minuteRoll * (endMin - startMin));

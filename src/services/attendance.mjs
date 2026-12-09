@@ -3,7 +3,7 @@ import { withTransaction, writeAuditLog } from '../db/index.mjs';
 import { assert, assertObject, cleanText } from './errors.mjs';
 import { clockParts, timeToMinutes, validDate, enumerateDates, evaluateLocation } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
-import { evaluateNetworkContext, getVoidedSegmentKeys } from './presence.mjs';
+import { evaluateNetworkContext, getVoidedSegmentKeys, computeUserTrustProfile, PASSES_PER_COUPON } from './presence.mjs';
 
 export const EGG_UNIT_RMB = 50;
 export const EGG_FULL_HOURS = 8;
@@ -158,9 +158,125 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   const monthEggs = Math.round((totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
   const monthRewardRmb = Math.round(totalRewardRaw * 100) / 100;
 
+  // Bonus spirit stones from passed/excused spot checks ("秘境奇遇")
+  const bonusMonthRow = db.prepare(`
+    SELECT COALESCE(SUM(bonus_eggs), 0) AS total
+    FROM spot_checks
+    WHERE user_id = ? AND date >= ? AND date <= ? AND status IN ('passed', 'excused')
+  `).get(user.id, from, today);
+  const bonusTodayRow = db.prepare(`
+    SELECT COALESCE(SUM(bonus_eggs), 0) AS total
+    FROM spot_checks
+    WHERE user_id = ? AND date = ? AND status IN ('passed', 'excused')
+  `).get(user.id, today);
+  const monthBonusEggs = Math.round(Number(bonusMonthRow?.total || 0) * 100) / 100;
+  const todayBonusEggs = Math.round(Number(bonusTodayRow?.total || 0) * 100) / 100;
+
+  // Spirit Stone charging ring + "almost there" nudge
+  const projectedHours = Math.round((todayStats.hours + todayStats.ongoingHours) * 100) / 100;
+  const completedPercent = Math.min(100, Math.round((todayStats.hours / EGG_FULL_HOURS) * 100));
+  const percent = Math.min(100, Math.round((projectedHours / EGG_FULL_HOURS) * 100));
+  let stage = 'warming';
+  let nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
+  let minutesToNext = 0;
+  let hint = '';
+  if (projectedHours >= EGG_FULL_HOURS) {
+    stage = 'full';
+    nextTargetHours = null;
+    minutesToNext = 0;
+    hint = todayStats.hours >= EGG_FULL_HOURS
+      ? `今日灵石已聚满（¥${todayStats.rewardRmb || displayUnitRmb}），修炼圆满！`
+      : '本段签退后即可聚满 1 颗完整灵石，别忘了按时签退哦';
+  } else if (projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
+    stage = 'gathering';
+    nextTargetHours = EGG_FULL_HOURS;
+    minutesToNext = Math.max(1, Math.ceil((EGG_FULL_HOURS - projectedHours) * 60));
+    const hRem = Math.floor(minutesToNext / 60);
+    const mRem = minutesToNext % 60;
+    const remText = hRem > 0 ? `${hRem} 小时${mRem > 0 ? ` ${mRem} 分钟` : ''}` : `${mRem} 分钟`;
+    hint = `再坚持 ${remText}，今日即可聚满 1 颗完整灵石（¥${displayUnitRmb}）`;
+  } else if (projectedHours > 0) {
+    stage = 'warming';
+    nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
+    minutesToNext = Math.max(1, Math.ceil((EGG_MIN_HOURS_EXCLUSIVE - projectedHours) * 60) + 1);
+    const hRem = Math.floor(minutesToNext / 60);
+    const mRem = minutesToNext % 60;
+    const remText = hRem > 0 ? `${hRem} 小时${mRem > 0 ? ` ${mRem} 分钟` : ''}` : `${mRem} 分钟`;
+    hint = `再专注 ${remText}，即可跨越 2 小时门槛开始凝聚灵石`;
+  } else {
+    stage = 'idle';
+    nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
+    minutesToNext = 121;
+    hint = `签到即可开始凝聚灵石：超 2 小时按比例折算，满 8 小时得 1 颗（¥${displayUnitRmb}）`;
+  }
+
+  // Cultivation streak (freezes on rest days, class days, leave days)
+  const lookbackStart = new Date(`${today}T12:00:00Z`);
+  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 45);
+  const streakFrom = lookbackStart.toISOString().slice(0, 10);
+  const streakDates = enumerateDates(streakFrom, today);
+  const streakCtx = streakFrom < from ? loadScheduleContext(db, [user.id], streakFrom, today) : ctx;
+  const streakRecs = streakFrom < from ? loadRecordsAndCorrections(db, [user.id], streakFrom, today) : { recordsMap, correctionsMap };
+  const streakVoided = streakFrom < from ? getVoidedSegmentKeys(db, [user.id], streakFrom, today) : voidedSegs;
+  let streakDays = 0;
+  for (let i = streakDates.length - 1; i >= 0; i--) {
+    const d = streakDates[i];
+    const sched = resolveUserDaySchedule(user, d, streakCtx);
+    const nodes = evaluateUserDayNodes(user, sched, streakRecs.recordsMap, streakRecs.correctionsMap, now);
+    const st = computeDayEggStats(nodes, { date: d, now, voidedSegs: streakVoided });
+    const isFrozen = sched.isRestDay || sched.exempt || nodes.length === 0 || nodes.every(n => ['on_leave', 'in_class'].includes(n.status));
+    if (d === today) {
+      if (st.hours > EGG_MIN_HOURS_EXCLUSIVE || projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
+        streakDays++;
+      }
+      continue;
+    }
+    if (isFrozen) continue;
+    if (st.hours > EGG_MIN_HOURS_EXCLUSIVE) {
+      streakDays++;
+    } else {
+      break;
+    }
+  }
+
+  const realmTitle = streakDays >= 30
+    ? '元婴期'
+    : streakDays >= 14
+      ? '金丹期'
+      : streakDays >= 7
+        ? '筑基期'
+        : streakDays >= 3
+          ? '炼气期'
+          : '引气入体';
+
+  const freshUser = db.prepare('SELECT makeup_coupons, spot_pass_streak, focus_status, focus_status_date FROM users WHERE id = ?').get(user.id) || {};
+  const spotPassStreak = Number(freshUser.spot_pass_streak || 0);
+  const passesToNextCoupon = PASSES_PER_COUPON - (spotPassStreak % PASSES_PER_COUPON);
+  const trust = computeUserTrustProfile(db, user.id, now);
+
   return {
     unitRmb: displayUnitRmb,
-    today: todayStats,
+    today: {
+      ...todayStats,
+      bonusEggs: todayBonusEggs,
+      projectedHours,
+      percent,
+      completedPercent,
+      stage,
+      nextTargetHours,
+      minutesToNext,
+      hint,
+    },
+    cultivation: {
+      streakDays,
+      realmTitle,
+      makeupCoupons: Number(freshUser.makeup_coupons || 0),
+      spotPassStreak,
+      passesToNextCoupon,
+      passesPerCoupon: PASSES_PER_COUPON,
+      focusStatus: freshUser.focus_status_date === today ? (freshUser.focus_status || '') : '',
+      trust,
+    },
     month: {
       month: today.slice(0, 7),
       from,
@@ -169,12 +285,74 @@ export function buildUserEggSummary(db, user, now = new Date()) {
       eggs: monthEggs,
       eggLabel: formatEggCount(monthEggs),
       eggDecimal: monthEggs,
+      bonusEggs: monthBonusEggs,
       rewardRmb: monthRewardRmb,
       fullDays,
       partialDays,
       qualifiedDays: fullDays + partialDays,
       daily: daily.reverse(),
     },
+  };
+}
+
+export function buildBaseCompanionStats(db, user, todayNodes = [], now = new Date()) {
+  const today = clockParts(now).date;
+  const activeNodeLoc = todayNodes.find(n => n.locationId)?.locationId || null;
+  let locationId = activeNodeLoc;
+  if (!locationId) {
+    const ws = db.prepare(`
+      SELECT w.location_id FROM workstation_assignments wa
+      JOIN workstations w ON w.id = wa.workstation_id
+      WHERE wa.user_id = ?
+      ORDER BY wa.is_primary DESC LIMIT 1
+    `).get(user.id);
+    locationId = ws?.location_id || null;
+  }
+  if (!locationId) return null;
+  const loc = db.prepare('SELECT id, name, short_name FROM locations WHERE id = ?').get(locationId);
+  if (!loc) return null;
+
+  // Count distinct active users currently signed in (in without matching out) at this base today
+  const rows = db.prepare(`
+    SELECT pr.user_id, pr.segment_index, pr.kind, u.focus_status, u.focus_status_date
+    FROM punch_records pr
+    JOIN users u ON u.id = pr.user_id
+    WHERE pr.date = ? AND pr.location_id = ? AND u.active = 1
+  `).all(today, locationId);
+
+  const byUserSeg = new Map();
+  const focusByUser = new Map();
+  for (const r of rows) {
+    const k = `${r.user_id}:${r.segment_index}`;
+    const cur = byUserSeg.get(k) || { userId: r.user_id, hasIn: false, hasOut: false };
+    if (r.kind === 'in') cur.hasIn = true;
+    if (r.kind === 'out') cur.hasOut = true;
+    byUserSeg.set(k, cur);
+    if (r.focus_status && r.focus_status_date === today) {
+      focusByUser.set(r.user_id, r.focus_status);
+    }
+  }
+
+  const onlineUserIds = new Set();
+  for (const v of byUserSeg.values()) {
+    if (v.hasIn && !v.hasOut) onlineUserIds.add(v.userId);
+  }
+  const tagCounts = new Map();
+  for (const uid of onlineUserIds) {
+    const tag = focusByUser.get(uid);
+    if (tag) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+  }
+  const topFocusTags = [...tagCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([tag, count]) => ({ tag, count }));
+
+  return {
+    locationId: loc.id,
+    locationShortName: loc.short_name || loc.name,
+    onlineCount: onlineUserIds.size,
+    selfOnline: onlineUserIds.has(user.id),
+    topFocusTags,
   };
 }
 
@@ -623,6 +801,7 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
   const reasonDetail = cleanText(input.reasonDetail, '详细说明', 500, true);
   const requestedTime = input.requestedTime ? cleanText(input.requestedTime, '补签时间', 10) : '';
   if (requestedTime) timeToMinutes(requestedTime);
+  const useCoupon = Boolean(input.useCoupon);
 
   const ctx = loadScheduleContext(db, [user.id], date, date);
   const daySchedule = resolveUserDaySchedule(user, date, ctx);
@@ -632,24 +811,88 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
   assert(Boolean(node), '未找到对应的排班节点', 404);
   assert(['missing', 'late', 'early'].includes(node.status), '只有未签到、晚到或提前签退的节点可以提交补签申诉', 409);
 
-  const dupPending = db.prepare(`
-    SELECT id FROM correction_requests
-    WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ? AND status = 'pending'
-  `).get(user.id, date, segmentIndex, kind);
-  assert(!dupPending, '该节点已有待审核的补签申诉，请勿重复提交', 409);
+  return withTransaction(db, () => {
+    const dupPending = db.prepare(`
+      SELECT id FROM correction_requests
+      WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ? AND status = 'pending'
+    `).get(user.id, date, segmentIndex, kind);
+    assert(!dupPending, '该节点已有待审核的补签申诉，请勿重复提交', 409);
 
-  const id = randomUUID();
-  const ts = now.toISOString();
-  db.prepare(`
-    INSERT INTO correction_requests(
-      id, user_id, date, segment_index, kind, original_status, reason_type, reason_detail,
-      requested_time, location_id, location_name, workstation_label, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-  `).run(
-    id, user.id, date, segmentIndex, kind, node.status, reasonType, reasonDetail,
-    requestedTime || node.scheduledTime, node.locationId, node.locationName, node.workstationLabel, ts, ts,
-  );
-  return db.prepare('SELECT * FROM correction_requests WHERE id = ?').get(id);
+    const id = randomUUID();
+    const ts = now.toISOString();
+    const finalTime = requestedTime || node.scheduledTime;
+
+    if (useCoupon) {
+      const fresh = db.prepare('SELECT makeup_coupons FROM users WHERE id = ?').get(user.id);
+      assert(Number(fresh?.makeup_coupons || 0) >= 1, '当前没有可用的「忘签补救符」（通过 3 次秘境奇遇即可获赠 1 张）', 409);
+      db.prepare('UPDATE users SET makeup_coupons = makeup_coupons - 1, updated_at = ? WHERE id = ?').run(ts, user.id);
+
+      db.prepare(`
+        INSERT INTO correction_requests(
+          id, user_id, date, segment_index, kind, original_status, reason_type, reason_detail,
+          requested_time, location_id, location_name, workstation_label, status, used_coupon,
+          review_note, reviewed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 1, '使用「忘签补救符」自动核验通过', ?, ?, ?)
+      `).run(
+        id, user.id, date, segmentIndex, kind, node.status, reasonType, reasonDetail,
+        finalTime, node.locationId, node.locationName, node.workstationLabel, ts, ts, ts,
+      );
+
+      const seg = daySchedule.segments[segmentIndex];
+      const scheduledStart = seg?.start || finalTime || '09:00';
+      const scheduledEnd = seg?.end || finalTime || '18:00';
+      const punchedAt = `${date}T${finalTime}:00+08:00`;
+      const noteText = `忘签补救符自动补签（原：${STATUS_LABELS[node.status] || node.status}；${CORRECTION_REASONS[reasonType] || reasonType}）`;
+
+      const existing = db.prepare(`
+        SELECT id FROM punch_records WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ?
+      `).get(user.id, date, segmentIndex, kind);
+
+      if (existing) {
+        db.prepare(`
+          UPDATE punch_records SET status = 'normal', source = 'coupon_correction', correction_id = ?, note = ?
+          WHERE id = ?
+        `).run(id, noteText, existing.id);
+      } else {
+        db.prepare(`
+          INSERT INTO punch_records(
+            id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
+            punched_at, status, location_id, location_name, workstation_label,
+            source, correction_id, note, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?, ?, 'coupon_correction', ?, ?, ?)
+        `).run(
+          randomUUID(), user.id, user.group_id || '', date, segmentIndex, kind,
+          scheduledStart, scheduledEnd, punchedAt,
+          node.locationId || seg?.locationId || '', node.locationName || seg?.locationName || '补签基地',
+          node.workstationLabel || seg?.workstationLabel || '',
+          id, noteText, ts,
+        );
+      }
+
+      writeAuditLog(db, {
+        actorId: user.id,
+        actorName: user.name,
+        action: 'correction.coupon_auto_approve',
+        targetType: 'correction_request',
+        targetId: id,
+        summary: `${user.name} 使用「忘签补救符」自动补签 ${date} ${kind === 'in' ? '签到' : '签退'}（免审批）`,
+        detail: { userId: user.id, date, segmentIndex, kind, reasonType },
+      });
+
+      return db.prepare('SELECT * FROM correction_requests WHERE id = ?').get(id);
+    }
+
+    db.prepare(`
+      INSERT INTO correction_requests(
+        id, user_id, date, segment_index, kind, original_status, reason_type, reason_detail,
+        requested_time, location_id, location_name, workstation_label, status, used_coupon, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+    `).run(
+      id, user.id, date, segmentIndex, kind, node.status, reasonType, reasonDetail,
+      finalTime, node.locationId, node.locationName, node.workstationLabel, ts, ts,
+    );
+    return db.prepare('SELECT * FROM correction_requests WHERE id = ?').get(id);
+  });
 }
 
 export function reviewCorrectionRequest(db, reviewer, requestId, input, now = new Date()) {

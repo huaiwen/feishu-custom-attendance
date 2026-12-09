@@ -137,6 +137,158 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   };
 }
 
+export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
+  const today = clockParts(now).date;
+  const targetMonth = /^\d{4}-\d{2}$/.test(monthStr || '') ? monthStr : today.slice(0, 7);
+  const [year, month] = targetMonth.split('-').map(Number);
+  assert(year >= 2020 && year <= 2100 && month >= 1 && month <= 12, '月份格式须为 YYYY-MM');
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const from = `${targetMonth}-01`;
+  const to = `${targetMonth}-${String(lastDay).padStart(2, '0')}`;
+  const dates = enumerateDates(from, to);
+
+  const ctx = loadScheduleContext(db, [user.id], from, to);
+  const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, to);
+
+  let totalHours = 0;
+  let totalSixths = 0;
+  let fullDays = 0;
+  let sixHourDays = 0;
+  let fourHourDays = 0;
+  let normalDays = 0;
+  let missingDays = 0;
+  let lateEarlyDays = 0;
+  let leaveDays = 0;
+  let classDays = 0;
+  let restDays = 0;
+
+  const days = [];
+  for (const date of dates) {
+    const daySchedule = resolveUserDaySchedule(user, date, ctx);
+    const dayNodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
+    const egg = computeDayEggStats(dayNodes, { date, now });
+    const dObj = new Date(`${date}T12:00:00Z`);
+    const jsDay = dObj.getUTCDay();
+    const weekday = jsDay === 0 ? 7 : jsDay;
+    const isToday = date === today;
+    const isFuture = date > today;
+
+    let dayStatus = 'rest';
+    let dayStatusLabel = '休息';
+    if (daySchedule.exempt) {
+      dayStatus = 'exempt';
+      dayStatusLabel = '免签';
+    } else if (daySchedule.isRestDay || dayNodes.length === 0) {
+      dayStatus = 'rest';
+      dayStatusLabel = '休息';
+      restDays++;
+    } else {
+      const statuses = dayNodes.map(n => n.status);
+      const hasMissing = statuses.includes('missing');
+      const hasLateEarly = statuses.includes('late') || statuses.includes('early');
+      const hasNormal = statuses.includes('normal');
+      const hasPending = statuses.includes('pending');
+      const allLeave = statuses.every(s => s === 'on_leave');
+      const allClass = statuses.every(s => s === 'in_class');
+      const allLeaveOrClass = statuses.every(s => s === 'on_leave' || s === 'in_class');
+
+      if (hasMissing) {
+        dayStatus = 'missing';
+        dayStatusLabel = '有未签到';
+        missingDays++;
+      } else if (hasLateEarly) {
+        dayStatus = 'late_early';
+        dayStatusLabel = statuses.includes('late') && statuses.includes('early')
+          ? '晚到/提前签退'
+          : statuses.includes('late') ? '晚到' : '提前签退';
+        lateEarlyDays++;
+      } else if (allLeave) {
+        dayStatus = 'on_leave';
+        dayStatusLabel = '已请假';
+        leaveDays++;
+      } else if (allClass) {
+        dayStatus = 'in_class';
+        dayStatusLabel = '上课中';
+        classDays++;
+      } else if (allLeaveOrClass) {
+        dayStatus = 'on_leave';
+        dayStatusLabel = '请假/上课';
+        leaveDays++;
+      } else if (hasPending && !hasNormal) {
+        dayStatus = 'pending';
+        dayStatusLabel = isFuture ? '已排班' : '待签到';
+      } else if (hasPending && hasNormal) {
+        dayStatus = 'partial';
+        dayStatusLabel = '进行中';
+      } else {
+        dayStatus = 'normal';
+        dayStatusLabel = '正常';
+        normalDays++;
+      }
+    }
+
+    totalHours += egg.hours;
+    totalSixths += egg.eggSixths;
+    if (egg.tier === 'full') fullDays++;
+    else if (egg.tier === 'two_thirds') sixHourDays++;
+    else if (egg.tier === 'half') fourHourDays++;
+
+    days.push({
+      date,
+      dayOfMonth: Number(date.slice(8, 10)),
+      weekday,
+      isToday,
+      isFuture,
+      isRestDay: daySchedule.isRestDay,
+      exempt: daySchedule.exempt,
+      sourceLabel: daySchedule.sourceLabel || '',
+      dayStatus,
+      dayStatusLabel,
+      hours: egg.hours,
+      ongoingHours: egg.ongoingHours,
+      eggSixths: egg.eggSixths,
+      eggLabel: egg.eggLabel,
+      rewardRmb: egg.rewardRmb,
+      tier: egg.tier,
+      nodes: dayNodes,
+    });
+  }
+
+  return {
+    month: targetMonth,
+    from,
+    to,
+    today,
+    user: {
+      id: user.id,
+      name: user.name,
+      employeeNo: user.employee_no || '',
+      memberType: user.member_type || 'phd',
+      departmentPath: user.department_path || '',
+      exemptAttendance: Boolean(user.exempt_attendance),
+    },
+    summary: {
+      unitRmb: EGG_UNIT_RMB,
+      totalHours: Math.round(totalHours * 100) / 100,
+      eggSixths: totalSixths,
+      eggLabel: formatEggFraction(totalSixths),
+      eggDecimal: Math.round((totalSixths / 6) * 100) / 100,
+      rewardRmb: eggSixthsToRmb(totalSixths),
+      fullDays,
+      sixHourDays,
+      fourHourDays,
+      qualifiedDays: fullDays + sixHourDays + fourHourDays,
+      normalDays,
+      missingDays,
+      lateEarlyDays,
+      leaveDays,
+      classDays,
+      restDays,
+    },
+    days,
+  };
+}
+
 export const MEMBER_TYPE_LABELS = {
   teacher: '教师',
   phd: '博士研究生',

@@ -1,0 +1,395 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar } from 'lucide-react';
+import { api, formatShanghaiTime } from '../api/client';
+import type { AttendanceNode, BootstrapData } from '../types';
+import { StatusTag } from './StatusTag';
+
+interface Props {
+  boot: BootstrapData;
+  users?: Array<{ id: string; name: string; departmentPath?: string }>;
+  onOpenAppeal?: (node: AttendanceNode) => void;
+  onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
+  reloadKey?: number;
+}
+
+const WEEKDAY_HEADERS = ['一', '二', '三', '四', '五', '六', '日'];
+const WEEKDAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+const DAY_STATUS_STYLES: Record<string, { dot: string; bg: string; text: string; short: string }> = {
+  normal: { dot: '#2ea121', bg: 'rgba(46, 161, 33, 0.08)', text: 'var(--green-ink)', short: '正常' },
+  missing: { dot: '#f54a45', bg: 'rgba(245, 74, 69, 0.08)', text: 'var(--red-ink)', short: '未签到' },
+  late_early: { dot: '#ff8800', bg: 'rgba(255, 136, 0, 0.09)', text: 'var(--amber-ink)', short: '晚到/早退' },
+  partial: { dot: '#3370ff', bg: 'rgba(51, 112, 255, 0.08)', text: 'var(--lark-blue)', short: '进行中' },
+  in_class: { dot: '#049b8f', bg: 'rgba(4, 155, 143, 0.08)', text: 'var(--teal-ink)', short: '上课中' },
+  on_leave: { dot: '#7f3bf5', bg: 'rgba(127, 59, 245, 0.08)', text: 'var(--purple-ink)', short: '已请假' },
+  exempt: { dot: '#7f3bf5', bg: 'rgba(127, 59, 245, 0.06)', text: 'var(--purple-ink)', short: '免签' },
+  pending: { dot: '#8f959e', bg: 'transparent', text: 'var(--ink-secondary)', short: '待签到' },
+  rest: { dot: '#d0d3d6', bg: 'transparent', text: 'var(--ink-tertiary)', short: '休' },
+};
+
+function shiftMonth(monthStr: string, delta: number): string {
+  const [y, m] = monthStr.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatMonthTitle(monthStr: string): string {
+  const [y, m] = monthStr.split('-');
+  return `${y} 年 ${Number(m)} 月`;
+}
+
+export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, reloadKey = 0 }: Props) {
+  const isManager = boot.session.role !== 'user';
+  const currentMonth = boot.today.slice(0, 7);
+  const [month, setMonth] = useState(currentMonth);
+  const [selectedUserId, setSelectedUserId] = useState(boot.session.userId || '');
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState(boot.today);
+
+  useEffect(() => {
+    if (!selectedUserId && users.length > 0) {
+      setSelectedUserId(boot.session.userId || users[0].id);
+    }
+  }, [users, boot.session.userId, selectedUserId]);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const q = new URLSearchParams({ month });
+      if (isManager && selectedUserId) q.set('userId', selectedUserId);
+      const res = await api<any>(`/api/reports/calendar?${q}`);
+      setData(res);
+      setSelectedDate(prev => {
+        if (res.days?.some((d: any) => d.date === prev)) return prev;
+        if (res.days?.some((d: any) => d.isToday)) return res.today;
+        return res.days?.[0]?.date || `${month}-01`;
+      });
+    } catch (e: any) {
+      onToast(e.message || '加载月度签到日历失败', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, [month, selectedUserId, reloadKey]);
+
+  const leadingBlanks = useMemo(() => {
+    if (!data?.days?.length) return 0;
+    return Math.max(0, (data.days[0].weekday || 1) - 1);
+  }, [data]);
+
+  const selectedDay = useMemo(
+    () => data?.days?.find((d: any) => d.date === selectedDate) || data?.days?.[0] || null,
+    [data, selectedDate],
+  );
+
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      {/* Month Switcher & Member Picker */}
+      <div className="ud-card">
+        <div className="ud-toolbar" style={{ justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button type="button" className="ud-btn sm" aria-label="上个月" onClick={() => setMonth(m => shiftMonth(m, -1))}>
+              <ChevronLeft size={15} />
+            </button>
+            <strong style={{ fontSize: 15, minWidth: 112, textAlign: 'center' }} className="tabular">
+              {formatMonthTitle(month)}
+            </strong>
+            <button type="button" className="ud-btn sm" aria-label="下个月" onClick={() => setMonth(m => shiftMonth(m, 1))}>
+              <ChevronRight size={15} />
+            </button>
+            {month !== currentMonth && (
+              <button type="button" className="ud-btn text sm" onClick={() => setMonth(currentMonth)}>
+                回到本月
+              </button>
+            )}
+          </div>
+
+          {isManager && users.length > 0 && (
+            <select
+              className="ud-select"
+              style={{ width: 190 }}
+              value={selectedUserId}
+              onChange={e => setSelectedUserId(e.target.value)}
+            >
+              {boot.session.userId && !users.some(u => u.id === boot.session.userId) && (
+                <option value={boot.session.userId}>{boot.session.name}（本人）</option>
+              )}
+              {users.map(u => (
+                <option key={u.id} value={u.id}>
+                  {u.name}{u.id === boot.session.userId ? '（本人）' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </div>
+
+      {/* Month Summary Strip */}
+      {data?.summary && (
+        <div className="ud-kpi-grid" style={{ marginBottom: 0 }}>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">🥚 本月鸡蛋 / 折合兑换</div>
+            <div className="ud-kpi-value amber">{data.summary.eggLabel} 颗</div>
+            <div className="ud-kpi-sub tabular">
+              约 ¥{Number(data.summary.rewardRmb || 0).toFixed(data.summary.rewardRmb % 1 === 0 ? 0 : 2)}（¥{data.summary.unitRmb}/颗）
+            </div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">本月累计工时</div>
+            <div className="ud-kpi-value blue">{data.summary.totalHours} h</div>
+            <div className="ud-kpi-sub tabular">
+              8h×{data.summary.fullDays} · 6h×{data.summary.sixHourDays} · 4h×{data.summary.fourHourDays}
+            </div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">正常 / 异常天数</div>
+            <div className="ud-kpi-value">
+              <span style={{ color: 'var(--green-ink)' }}>{data.summary.normalDays}</span>
+              <span style={{ fontSize: 16, color: 'var(--ink-tertiary)', margin: '0 4px' }}>/</span>
+              <span style={{ color: data.summary.missingDays + data.summary.lateEarlyDays > 0 ? 'var(--red-ink)' : 'var(--ink-tertiary)' }}>
+                {data.summary.missingDays + data.summary.lateEarlyDays}
+              </span>
+            </div>
+            <div className="ud-kpi-sub">未签到 {data.summary.missingDays} 天 · 晚到/早退 {data.summary.lateEarlyDays} 天</div>
+          </div>
+          <div className="ud-kpi">
+            <div className="ud-kpi-label">上课中 / 已请假</div>
+            <div className="ud-kpi-value">{data.summary.classDays} / {data.summary.leaveDays}</div>
+            <div className="ud-kpi-sub">免签不计未签到</div>
+          </div>
+        </div>
+      )}
+
+      {/* Calendar Grid Card */}
+      <div className="ud-card">
+        <div className="ud-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Calendar size={15} color="var(--lark-blue)" />
+            <h3>{data?.user?.name ? `${data.user.name} · ` : ''}{formatMonthTitle(month)} 签到日历</h3>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: 'var(--ink-secondary)' }}>
+            {[
+              { label: '正常', color: '#2ea121' },
+              { label: '晚到/早退', color: '#ff8800' },
+              { label: '未签到', color: '#f54a45' },
+              { label: '上课中', color: '#049b8f' },
+              { label: '已请假', color: '#7f3bf5' },
+              { label: '休息', color: '#d0d3d6' },
+            ].map(item => (
+              <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <i style={{ width: 7, height: 7, borderRadius: '50%', background: item.color, display: 'inline-block' }} />
+                {item.label}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div className="ud-card-body" style={{ padding: '12px 10px 14px' }}>
+          {loading || !data ? (
+            <div style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>正在加载月历…</div>
+          ) : (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 4, marginBottom: 6 }}>
+                {WEEKDAY_HEADERS.map((w, i) => (
+                  <div
+                    key={w}
+                    style={{
+                      textAlign: 'center',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      color: i >= 5 ? 'var(--ink-tertiary)' : 'var(--ink-secondary)',
+                      padding: '4px 0',
+                    }}
+                  >
+                    周{w}
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 5 }}>
+                {Array.from({ length: leadingBlanks }).map((_, i) => (
+                  <div key={`blank-${i}`} />
+                ))}
+                {data.days.map((day: any) => {
+                  const st = DAY_STATUS_STYLES[day.dayStatus] || DAY_STATUS_STYLES.rest;
+                  const isSelected = selectedDay?.date === day.date;
+                  return (
+                    <button
+                      key={day.date}
+                      type="button"
+                      onClick={() => setSelectedDate(day.date)}
+                      style={{
+                        border: isSelected
+                          ? '1.5px solid var(--lark-blue)'
+                          : day.isToday
+                            ? '1.5px solid rgba(51, 112, 255, 0.45)'
+                            : '1px solid var(--border-subtle)',
+                        borderRadius: 8,
+                        background: isSelected ? 'var(--lark-blue-bg)' : st.bg || 'var(--bg-surface)',
+                        padding: '6px 4px',
+                        minHeight: 62,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 3,
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s ease, background 0.15s ease',
+                        opacity: day.isFuture && day.dayStatus === 'pending' ? 0.72 : 1,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                        <span
+                          className="tabular"
+                          style={{
+                            fontSize: 13,
+                            fontWeight: day.isToday || isSelected ? 700 : 500,
+                            color: day.isToday ? 'var(--lark-blue)' : day.dayStatus === 'rest' ? 'var(--ink-tertiary)' : 'var(--ink-primary)',
+                          }}
+                        >
+                          {day.dayOfMonth}
+                        </span>
+                        {day.isToday && (
+                          <span style={{ fontSize: 9, background: 'var(--lark-blue)', color: '#fff', borderRadius: 4, padding: '0 3px', lineHeight: '14px' }}>
+                            今
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 3, maxWidth: '100%' }}>
+                        <i style={{ width: 6, height: 6, borderRadius: '50%', background: st.dot, flexShrink: 0 }} />
+                        <span style={{ fontSize: 10, color: st.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {day.isFuture && day.dayStatus === 'pending' ? '排班' : st.short}
+                        </span>
+                      </div>
+
+                      <div style={{ minHeight: 14, fontSize: 10, fontWeight: 600, color: 'var(--amber-ink)' }} className="tabular">
+                        {day.eggSixths > 0 ? `🥚${day.eggLabel}` : ''}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Selected Day Detail Card */}
+      {selectedDay && (
+        <div className="ud-card">
+          <div className="ud-card-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <strong className="tabular" style={{ fontSize: 15 }}>
+                {selectedDay.date} {WEEKDAY_NAMES[selectedDay.weekday]}
+              </strong>
+              <span
+                className={`ud-tag ${
+                  selectedDay.dayStatus === 'normal' ? 'green'
+                    : selectedDay.dayStatus === 'missing' ? 'red'
+                      : selectedDay.dayStatus === 'late_early' ? 'amber'
+                        : selectedDay.dayStatus === 'in_class' ? 'teal'
+                          : selectedDay.dayStatus === 'on_leave' || selectedDay.dayStatus === 'exempt' ? 'purple'
+                            : selectedDay.dayStatus === 'partial' ? 'blue' : 'gray'
+                }`}
+              >
+                {selectedDay.dayStatusLabel}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }} className="tabular">
+              {selectedDay.hours > 0 && (
+                <span style={{ color: 'var(--ink-secondary)' }}>
+                  累计 <strong>{selectedDay.hours}h</strong>
+                  {selectedDay.ongoingHours > 0 ? `（进行中 +${selectedDay.ongoingHours}h）` : ''}
+                </span>
+              )}
+              {selectedDay.eggSixths > 0 && (
+                <span className="ud-tag amber">
+                  🥚 {selectedDay.eggLabel} 颗（¥{selectedDay.rewardRmb}）
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="ud-card-body">
+            {selectedDay.exempt ? (
+              <div style={{ fontSize: 13, color: 'var(--ink-secondary)', padding: '8px 0' }}>
+                当天已配置免签（{selectedDay.sourceLabel || '免签'}），无需签到签退。
+              </div>
+            ) : selectedDay.nodes.length === 0 ? (
+              <div style={{ fontSize: 13, color: 'var(--ink-secondary)', padding: '8px 0' }}>
+                {selectedDay.sourceLabel || '当天无排班安排。'}
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {selectedDay.nodes.map((node: AttendanceNode) => (
+                  <div
+                    key={node.key}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-sidebar)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'grid', gap: 3, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong className="tabular" style={{ fontSize: 13 }}>
+                          {node.scheduledTime} {node.kind === 'in' ? '签到' : '签退'}
+                        </strong>
+                        <StatusTag status={node.status} />
+                        {node.record && (
+                          <span className="tabular" style={{ fontSize: 12, color: 'var(--ink-secondary)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Clock size={12} />{formatShanghaiTime(node.record.punchedAt)}
+                            {node.record.distance !== null && ` · 距基地 ${node.record.distance}m`}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <MapPin size={12} />{node.locationName}
+                        </span>
+                        {node.workstationLabel && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Armchair size={12} />{node.workstationLabel}
+                          </span>
+                        )}
+                        {node.inClass && node.courses?.length > 0 && (
+                          <span style={{ color: 'var(--teal-ink)' }}>
+                            课程：{node.courses.map(c => c.courseName).join('、')}
+                          </span>
+                        )}
+                        {node.record?.note && <span>{node.record.note}</span>}
+                      </div>
+                    </div>
+
+                    <div>
+                      {node.userId === boot.session.userId && ['missing', 'late', 'early'].includes(node.status) && !node.correction && onOpenAppeal && (
+                        <button type="button" className="ud-btn sm primary" onClick={() => onOpenAppeal(node)}>
+                          申请补签
+                        </button>
+                      )}
+                      {node.correction && (
+                        <span className="ud-tag blue">
+                          补签{node.correction.status === 'pending' ? '审核中' : node.correction.status === 'approved' ? '已通过' : '已驳回'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

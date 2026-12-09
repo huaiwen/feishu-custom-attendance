@@ -7,7 +7,7 @@ import { openDatabase, withTransaction, getMeta, writeAuditLog, IMU_CLASS_SLOTS 
 import { AppError, assert, assertObject, cleanText, cleanNumber, cleanBoolean } from './services/errors.mjs';
 import { clockParts, validDate, addDays } from './services/geo.mjs';
 import {
-  resolveSession, isOrgAdmin, isManager, isLocationAdmin, managesGroup, managesLocation,
+  resolveSession, isOrgAdmin, isManager, isLocationAdmin, managesGroup, managesLocation, canViewUser,
   requireAuth, requireOrgAdmin, requireManager, requireLocationAdmin, requireManagesGroup, requireManagesLocation,
 } from './services/access.mjs';
 import {
@@ -23,7 +23,8 @@ import {
 import {
   evaluateUserDayNodes, loadRecordsAndCorrections, submitPunch,
   createCorrectionRequest, reviewCorrectionRequest, adminDirectCorrect,
-  buildAttendanceReport, buildDashboard, formatReportCsv, formatEggsCsv, buildUserEggSummary, csvCell,
+  buildAttendanceReport, buildDashboard, formatReportCsv, formatEggsCsv,
+  buildUserEggSummary, buildUserMonthlyCalendar, csvCell,
   MEMBER_TYPE_LABELS, CORRECTION_REASONS,
 } from './services/attendance.mjs';
 import {
@@ -1327,6 +1328,19 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       // ============ Reports & CSV Export ============
+      if (url.pathname === '/api/reports/calendar' && req.method === 'GET') {
+        requireAuth(session);
+        const nowDate = new Date(nowMs);
+        const month = url.searchParams.get('month') || clockParts(nowDate).date.slice(0, 7);
+        const reqUserId = url.searchParams.get('userId') || '';
+        const targetId = isManager(session) && reqUserId ? reqUserId : session.userId;
+        assert(Boolean(targetId), '当前账号未绑定员工档案', 404);
+        const targetUser = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(targetId);
+        assert(Boolean(targetUser), '成员不存在', 404);
+        assert(canViewUser(session, targetUser), '无权查看该成员的签到月历', 403);
+        return json(200, buildUserMonthlyCalendar(db, targetUser, month, nowDate));
+      }
+
       if ((url.pathname === '/api/reports' || url.pathname === '/api/reports.csv' || url.pathname === '/api/reports/eggs.csv') && req.method === 'GET') {
         requireAuth(session);
         const today = clockParts(new Date(nowMs)).date;

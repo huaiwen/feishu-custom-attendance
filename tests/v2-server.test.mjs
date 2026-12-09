@@ -200,6 +200,11 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     const eggsCsvRes = await req(`/api/reports/eggs.csv?from=${me.data.today}&to=${me.data.today}`);
     assert.equal(eggsCsvRes.status, 200);
     assert.ok(eggsCsvRes.data.includes('折合兑换金额(元)'));
+
+    const calRes = await req(`/api/reports/calendar?month=${me.data.today.slice(0, 7)}`);
+    assert.equal(calRes.status, 200);
+    assert.ok(Array.isArray(calRes.data.days) && calRes.data.days.length >= 28);
+    assert.equal(calRes.data.summary.unitRmb, 50);
   } finally {
     await srv.close();
   }

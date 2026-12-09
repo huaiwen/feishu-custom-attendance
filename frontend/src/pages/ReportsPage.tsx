@@ -4,6 +4,7 @@ import { api, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData, LocationItem } from '../types';
 import { StatusTag } from '../components/StatusTag';
 import { Drawer } from '../components/Drawer';
+import { MonthlyCalendarView } from '../components/MonthlyCalendarView';
 
 interface Props {
   boot: BootstrapData;
@@ -18,7 +19,7 @@ function addDaysIso(iso: string, days: number) {
 
 export function ReportsPage({ boot, onToast }: Props) {
   const isManager = boot.session.role !== 'user';
-  const [subTab, setSubTab] = useState<'eggs' | 'anomalies' | 'byLocation' | 'byUser' | 'allNodes'>('eggs');
+  const [subTab, setSubTab] = useState<'calendar' | 'eggs' | 'anomalies' | 'byLocation' | 'byUser' | 'allNodes'>(isManager ? 'eggs' : 'calendar');
   const [from, setFrom] = useState(`${boot.today.slice(0, 7)}-01`);
   const [to, setTo] = useState(boot.today);
   const [groupId, setGroupId] = useState('');
@@ -27,6 +28,8 @@ export function ReportsPage({ boot, onToast }: Props) {
 
   const [groups, setGroups] = useState<any[]>([]);
   const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [calendarUsers, setCalendarUsers] = useState<Array<{ id: string; name: string; departmentPath?: string }>>([]);
+  const [calendarReloadKey, setCalendarReloadKey] = useState(0);
   const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -40,11 +43,13 @@ export function ReportsPage({ boot, onToast }: Props) {
     Promise.all([
       api<{ groups: any[] }>('/api/groups'),
       api<{ locations: LocationItem[] }>('/api/locations'),
-    ]).then(([g, l]) => {
+      isManager ? api<{ users: Array<{ id: string; name: string; departmentPath?: string }> }>('/api/users') : Promise.resolve({ users: [] }),
+    ]).then(([g, l, u]) => {
       setGroups(g.groups);
       setLocations(l.locations);
+      setCalendarUsers(u.users || []);
     }).catch(() => {});
-  }, []);
+  }, [isManager]);
 
   const buildQuery = () => {
     const q = new URLSearchParams({ from, to });
@@ -99,6 +104,7 @@ export function ReportsPage({ boot, onToast }: Props) {
       });
       onToast('补签申诉已提交', 'success');
       setAppealNode(null);
+      setCalendarReloadKey(k => k + 1);
       await load();
     } catch (err: any) {
       onToast(err.message, 'error');
@@ -109,6 +115,46 @@ export function ReportsPage({ boot, onToast }: Props) {
 
   return (
     <div>
+      {/* Sub-tabs */}
+      <div className="ud-tabs">
+        <button className={`ud-tab ${subTab === 'calendar' ? 'active' : ''}`} onClick={() => setSubTab('calendar')}>
+          📅 {isManager ? '个人月历' : '月度日历'}
+        </button>
+        <button className={`ud-tab ${subTab === 'eggs' ? 'active' : ''}`} onClick={() => setSubTab('eggs')}>
+          🥚 鸡蛋兑换结算（{report?.totals?.eggLabel ?? 0} 颗 · ¥{Number(report?.totals?.rewardRmb || 0).toFixed(0)}）
+        </button>
+        <button className={`ud-tab ${subTab === 'anomalies' ? 'active' : ''}`} onClick={() => setSubTab('anomalies')}>
+          未签到与异常明细（{report?.anomalies?.length ?? 0}）
+        </button>
+        {isManager && (
+          <button className={`ud-tab ${subTab === 'byLocation' ? 'active' : ''}`} onClick={() => setSubTab('byLocation')}>
+            按基地分布（{report?.byLocation?.length ?? 0}）
+          </button>
+        )}
+        {isManager && (
+          <button className={`ud-tab ${subTab === 'byUser' ? 'active' : ''}`} onClick={() => setSubTab('byUser')}>
+            按成员汇总（{report?.byUser?.length ?? 0}）
+          </button>
+        )}
+        <button className={`ud-tab ${subTab === 'allNodes' ? 'active' : ''}`} onClick={() => setSubTab('allNodes')}>
+          全部签到签退流水（{report?.nodes?.length ?? 0}）
+        </button>
+      </div>
+
+      {subTab === 'calendar' ? (
+        <MonthlyCalendarView
+          boot={boot}
+          users={calendarUsers}
+          reloadKey={calendarReloadKey}
+          onToast={onToast}
+          onOpenAppeal={node => {
+            setAppealNode(node);
+            setReasonType('gps_drift');
+            setReasonDetail('');
+          }}
+        />
+      ) : (
+        <>
       {/* Filters & Export Bar */}
       <div className="ud-card" style={{ marginBottom: 14 }}>
         <div className="ud-toolbar">
@@ -205,25 +251,6 @@ export function ReportsPage({ boot, onToast }: Props) {
           </div>
         </div>
       )}
-
-      {/* Sub-tabs */}
-      <div className="ud-tabs">
-        <button className={`ud-tab ${subTab === 'eggs' ? 'active' : ''}`} onClick={() => setSubTab('eggs')}>
-          🥚 鸡蛋兑换结算（{report?.totals?.eggLabel ?? 0} 颗 · ¥{Number(report?.totals?.rewardRmb || 0).toFixed(0)}）
-        </button>
-        <button className={`ud-tab ${subTab === 'anomalies' ? 'active' : ''}`} onClick={() => setSubTab('anomalies')}>
-          未签到与异常明细（{report?.anomalies?.length ?? 0}）
-        </button>
-        <button className={`ud-tab ${subTab === 'byLocation' ? 'active' : ''}`} onClick={() => setSubTab('byLocation')}>
-          按基地分布（{report?.byLocation?.length ?? 0}）
-        </button>
-        <button className={`ud-tab ${subTab === 'byUser' ? 'active' : ''}`} onClick={() => setSubTab('byUser')}>
-          按成员汇总（{report?.byUser?.length ?? 0}）
-        </button>
-        <button className={`ud-tab ${subTab === 'allNodes' ? 'active' : ''}`} onClick={() => setSubTab('allNodes')}>
-          全部签到签退流水（{report?.nodes?.length ?? 0}）
-        </button>
-      </div>
 
       <div className="ud-card">
         {loading || !report ? (
@@ -462,6 +489,8 @@ export function ReportsPage({ boot, onToast }: Props) {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Inline Appeal Drawer */}
       <Drawer

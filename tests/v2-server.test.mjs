@@ -119,6 +119,31 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     const htmlRes = await req('/');
     assert.equal(htmlRes.status, 200);
     assert.ok(htmlRes.data.includes('<div id="root">'));
+
+    // 8. Batch unassign & reassign users to groups + __unassigned__ filter
+    const allUsersBefore = await req('/api/users');
+    assert.equal(allUsersBefore.status, 200);
+    const targetIds = allUsersBefore.data.users.slice(0, 2).map(u => u.id);
+    const unassignRes = await req('/api/users/batch-group', {
+      method: 'POST',
+      body: { userIds: targetIds, groupId: null },
+    });
+    assert.equal(unassignRes.status, 200);
+    assert.equal(unassignRes.data.updatedCount, targetIds.length);
+
+    const unassignedList = await req('/api/users?groupId=__unassigned__');
+    assert.equal(unassignedList.status, 200);
+    assert.equal(unassignedList.data.users.length, targetIds.length);
+    assert.ok(unassignedList.data.users.every(u => u.groupId === null));
+
+    const groupsRes = await req('/api/groups');
+    const firstGroupId = groupsRes.data.groups[0].id;
+    const assignRes = await req('/api/users/batch-group', {
+      method: 'POST',
+      body: { userIds: targetIds, groupId: firstGroupId },
+    });
+    assert.equal(assignRes.status, 200);
+    assert.equal(assignRes.data.updatedCount, targetIds.length);
   } finally {
     await srv.close();
   }

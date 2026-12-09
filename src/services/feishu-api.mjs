@@ -360,7 +360,7 @@ export function applyDirectorySync(db, directory, actor, { importOpenIds = null,
             randomUUID(), remote.openId, remote.unionId, remote.userId, remote.name, remote.enName,
             remote.avatarUrl, remote.employeeNo, JSON.stringify(remote.departmentIds || []),
             remote.departmentPath, remote.jobTitle, remote.feishuWorkStation, now,
-            inferredType, targetGroupId || 'default-group', role, now, now,
+            inferredType, targetGroupId || null, role, now, now,
           );
         }
         importedCount++;

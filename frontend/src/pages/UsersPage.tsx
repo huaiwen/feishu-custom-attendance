@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, UserPlus, Edit3, Trash2, Armchair, Search, Users, Plus } from 'lucide-react';
+import { RefreshCw, UserPlus, Edit3, Trash2, Armchair, Search, Users, Plus, FolderInput } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem, UserProfile, WorkstationItem } from '../types';
 import { Drawer } from '../components/Drawer';
+import { OrgTreePicker } from '../components/OrgTreePicker';
 
 interface Props {
   boot: BootstrapData;
@@ -40,9 +41,13 @@ export function UsersPage({ boot, onToast }: Props) {
   // Feishu directory import drawer
   const [importOpen, setImportOpen] = useState(false);
   const [directory, setDirectory] = useState<any>(null);
-  const [dirSearch, setDirSearch] = useState('');
   const [importGroup, setImportGroup] = useState('');
   const [selectedOpenIds, setSelectedOpenIds] = useState<string[]>([]);
+
+  // Batch assign group on member table
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [batchGroupId, setBatchGroupId] = useState('__pick__');
+  const [batchSaving, setBatchSaving] = useState(false);
 
   // Group edit drawer
   const [groupDrawer, setGroupDrawer] = useState<any>(null);
@@ -70,7 +75,8 @@ export function UsersPage({ boot, onToast }: Props) {
       setGroups(gRes.groups);
       setLocations(lRes.locations);
       setAllDesks(wRes.workstations);
-      if (!importGroup && gRes.groups.length > 0) setImportGroup(gRes.groups[0].id);
+      if (!isOrgAdmin && !importGroup && gRes.groups.length > 0) setImportGroup(gRes.groups[0].id);
+      setSelectedUserIds(prev => prev.filter(id => uRes.users.some(u => u.id === id)));
     } catch (e: any) {
       onToast(e.message || '加载人员信息失败', 'error');
     } finally {
@@ -97,7 +103,7 @@ export function UsersPage({ boot, onToast }: Props) {
     setImportOpen(true);
     setDirectory(null);
     setSelectedOpenIds([]);
-    setDirSearch('');
+    setImportGroup(isOrgAdmin ? '' : (groups[0]?.id || ''));
     try {
       const dir = await api('/api/feishu/directory');
       setDirectory(dir);
@@ -110,14 +116,43 @@ export function UsersPage({ boot, onToast }: Props) {
     if (!selectedOpenIds.length) return onToast('请至少选择一位成员', 'error');
     setSaving(true);
     try {
-      const res = await api<any>('/api/users/import', { openIds: selectedOpenIds, groupId: importGroup });
-      onToast(`已导入 ${res.importedCount} 位飞书成员`, 'success');
+      const res = await api<any>('/api/users/import', {
+        openIds: selectedOpenIds,
+        groupId: importGroup || null,
+      });
+      onToast(
+        importGroup
+          ? `已导入 ${res.importedCount} 位成员`
+          : `已导入 ${res.importedCount} 位成员（待分配分组）`,
+        'success',
+      );
       setImportOpen(false);
       await loadAll();
     } catch (e: any) {
       onToast(e.message || '导入失败', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const submitBatchGroup = async () => {
+    if (!selectedUserIds.length) return;
+    if (batchGroupId === '__pick__') return onToast('请先选择目标分组', 'error');
+    setBatchSaving(true);
+    try {
+      const targetGroupId = batchGroupId === '__unassigned__' ? null : batchGroupId;
+      const res = await api<any>('/api/users/batch-group', {
+        userIds: selectedUserIds,
+        groupId: targetGroupId,
+      });
+      onToast(`已将 ${res.updatedCount} 位成员分配至「${res.groupName}」`, 'success');
+      setSelectedUserIds([]);
+      setBatchGroupId('__pick__');
+      await loadAll();
+    } catch (e: any) {
+      onToast(e.message || '批量分配失败', 'error');
+    } finally {
+      setBatchSaving(false);
     }
   };
 
@@ -129,7 +164,7 @@ export function UsersPage({ boot, onToast }: Props) {
       advisorId: u.advisorId || '',
       advisorName: u.advisorName || '',
       researchGroup: u.researchGroup || '',
-      groupId: u.groupId || groups[0]?.id || '',
+      groupId: u.groupId || '',
       role: u.role,
       managedGroupIds: u.managedGroupIds || [],
       exemptAttendance: u.exemptAttendance,
@@ -235,8 +270,9 @@ export function UsersPage({ boot, onToast }: Props) {
                 onChange={e => setSearch(e.target.value)}
               />
             </div>
-            <select className="ud-select" style={{ width: 150 }} value={groupFilter} onChange={e => setGroupFilter(e.target.value)}>
+            <select className="ud-select" style={{ width: 160 }} value={groupFilter} onChange={e => setGroupFilter(e.target.value)}>
               <option value="">全部分组</option>
+              {isOrgAdmin && <option value="__unassigned__">未分配分组</option>}
               {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
             <select className="ud-select" style={{ width: 130 }} value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
@@ -258,10 +294,70 @@ export function UsersPage({ boot, onToast }: Props) {
             </div>
           </div>
 
+          {isOrgAdmin && selectedUserIds.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                flexWrap: 'wrap',
+                padding: '10px 16px',
+                background: 'var(--lark-blue-bg)',
+                borderBottom: '1px solid var(--border-subtle)',
+                fontSize: 13,
+              }}
+            >
+              <strong style={{ color: 'var(--lark-blue)' }}>已选 {selectedUserIds.length} 位成员</strong>
+              <select
+                className="ud-select"
+                style={{ width: 190, minHeight: 30, fontSize: 12 }}
+                value={batchGroupId}
+                onChange={e => setBatchGroupId(e.target.value)}
+              >
+                <option value="__pick__">选择目标分组…</option>
+                {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                <option value="__unassigned__">设为未分配分组</option>
+              </select>
+              <button
+                type="button"
+                className="ud-btn sm primary"
+                disabled={batchSaving || batchGroupId === '__pick__'}
+                onClick={submitBatchGroup}
+              >
+                <FolderInput size={13} />{batchSaving ? '分配中…' : '批量分配分组'}
+              </button>
+              <button
+                type="button"
+                className="ud-btn text sm"
+                onClick={() => setSelectedUserIds([])}
+              >
+                取消选择
+              </button>
+            </div>
+          )}
+
           <div className="ud-table-wrap">
             <table className="ud-table">
               <thead>
                 <tr>
+                  {isOrgAdmin && (
+                    <th style={{ width: 38 }}>
+                      <input
+                        type="checkbox"
+                        aria-label="全选当前列表成员"
+                        checked={filteredUsers.length > 0 && filteredUsers.every(u => selectedUserIds.includes(u.id))}
+                        onChange={e => {
+                          if (e.target.checked) {
+                            setSelectedUserIds([...new Set([...selectedUserIds, ...filteredUsers.map(u => u.id)])]);
+                          } else {
+                            const visibleSet = new Set(filteredUsers.map(u => u.id));
+                            setSelectedUserIds(prev => prev.filter(id => !visibleSet.has(id)));
+                          }
+                        }}
+                        style={{ width: 15, height: 15, accentColor: 'var(--lark-blue)', cursor: 'pointer' }}
+                      />
+                    </th>
+                  )}
                   <th>成员 / 飞书部门</th>
                   <th>工号 / 身份</th>
                   <th>导师 / 课题组</th>
@@ -273,11 +369,24 @@ export function UsersPage({ boot, onToast }: Props) {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={7} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
+                  <tr><td colSpan={isOrgAdmin ? 8 : 7} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
                 ) : filteredUsers.length === 0 ? (
-                  <tr><td colSpan={7} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>暂无匹配成员</td></tr>
+                  <tr><td colSpan={isOrgAdmin ? 8 : 7} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>暂无匹配成员</td></tr>
                 ) : filteredUsers.map(u => (
-                  <tr key={u.id}>
+                  <tr key={u.id} style={selectedUserIds.includes(u.id) ? { background: 'var(--lark-blue-bg)' } : undefined}>
+                    {isOrgAdmin && (
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={`选择 ${u.name}`}
+                          checked={selectedUserIds.includes(u.id)}
+                          onChange={e => setSelectedUserIds(prev =>
+                            e.target.checked ? [...prev, u.id] : prev.filter(id => id !== u.id),
+                          )}
+                          style={{ width: 15, height: 15, accentColor: 'var(--lark-blue)', cursor: 'pointer' }}
+                        />
+                      </td>
+                    )}
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         <div className="lark-avatar sm">
@@ -290,7 +399,7 @@ export function UsersPage({ boot, onToast }: Props) {
                       </div>
                     </td>
                     <td>
-                      <div className="tabular" style={{ fontSize: 12, fontWeight: 500 }}>{u.employeeNo || <span style={{ color: 'var(--ink-tertiary)' }}>待同步</span>}</div>
+                      <div className="tabular" style={{ fontSize: 12, fontWeight: 500 }}>{u.employeeNo || <span style={{ color: 'var(--ink-tertiary)' }}>—</span>}</div>
                       <span className="ud-tag gray" style={{ marginTop: 3 }}>{boot.memberTypeLabels[u.memberType] || u.memberType}</span>
                     </td>
                     <td>
@@ -313,8 +422,10 @@ export function UsersPage({ boot, onToast }: Props) {
                       )}
                     </td>
                     <td>
-                      <div style={{ fontSize: 12, fontWeight: 500 }}>{u.groupName || '未分组'}</div>
-                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{ROLE_LABELS[u.role]}</div>
+                      <div style={{ fontSize: 12, fontWeight: 500 }}>
+                        {u.groupName || <span className="ud-tag amber">未分组</span>}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: u.groupName ? 0 : 2 }}>{ROLE_LABELS[u.role]}</div>
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
@@ -454,6 +565,7 @@ export function UsersPage({ boot, onToast }: Props) {
                 <div className="ud-field">
                   <label className="ud-field-label">所属分组</label>
                   <select className="ud-select" value={form.groupId} onChange={e => setForm({ ...form, groupId: e.target.value })}>
+                    <option value="">未分配分组</option>
                     {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                   </select>
                 </div>
@@ -605,7 +717,7 @@ export function UsersPage({ boot, onToast }: Props) {
       <Drawer
         open={importOpen}
         title="从飞书组织导入成员"
-        subtitle="自动同步飞书姓名、头像、部门与工号，不会重复创建"
+        subtitle="按部门架构勾选整个部门或个人；可先导入，再在列表中批量分配分组"
         onClose={() => setImportOpen(false)}
         footer={
           <>
@@ -617,34 +729,22 @@ export function UsersPage({ boot, onToast }: Props) {
         }
       >
         <div className="ud-field">
-          <label className="ud-field-label">导入至分组</label>
+          <label className="ud-field-label">{isOrgAdmin ? '导入后分配分组（可选）' : '导入至分组'}</label>
           <select className="ud-select" value={importGroup} onChange={e => setImportGroup(e.target.value)}>
+            {isOrgAdmin && <option value="">暂不分配分组（先导入，稍后批量分配）</option>}
             {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
           </select>
         </div>
-        <div className="ud-field">
-          <input className="ud-input" placeholder="搜索飞书组织成员姓名或部门…" value={dirSearch} onChange={e => setDirSearch(e.target.value)} />
-        </div>
+
         {!directory ? (
-          <div style={{ padding: 30, textAlign: 'center', color: 'var(--ink-secondary)' }}>正在读取飞书通讯录…</div>
+          <div style={{ padding: 30, textAlign: 'center', color: 'var(--ink-secondary)' }}>正在读取飞书组织架构…</div>
         ) : (
-          <div style={{ display: 'grid', gap: 4 }}>
-            {directory.users
-              .filter((u: any) => `${u.name} ${u.departmentPath}`.toLowerCase().includes(dirSearch.toLowerCase()))
-              .map((u: any) => (
-                <label key={u.openId} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--border-subtle)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={selectedOpenIds.includes(u.openId)}
-                    onChange={e => setSelectedOpenIds(prev => e.target.checked ? [...prev, u.openId] : prev.filter(id => id !== u.openId))}
-                  />
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 500, fontSize: 13 }}>{u.name} {u.imported && <span className="ud-tag green">已在名单</span>}</div>
-                    <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.departmentPath || '组织成员'} {u.employeeNo ? `· ${u.employeeNo}` : ''}</div>
-                  </div>
-                </label>
-              ))}
-          </div>
+          <OrgTreePicker
+            departments={directory.departments || []}
+            users={directory.users || []}
+            selectedOpenIds={selectedOpenIds}
+            onChange={setSelectedOpenIds}
+          />
         )}
       </Drawer>
 

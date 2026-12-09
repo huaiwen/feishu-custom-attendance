@@ -80,7 +80,11 @@ function getVisibleUsers(db, session, { includeInactive = false, groupId = '', r
   return all.filter(u => {
     if (session.role === 'user' && u.id !== session.userId) return false;
     if (session.role === 'group_admin' && u.id !== session.userId && !managesGroup(session, u.group_id)) return false;
-    if (groupId && u.group_id !== groupId) return false;
+    if (groupId === '__unassigned__') {
+      if (u.group_id) return false;
+    } else if (groupId && u.group_id !== groupId) {
+      return false;
+    }
     if (researchGroup && u.research_group !== researchGroup) return false;
     if (advisorId && u.advisor_id !== advisorId) return false;
     if (memberType && u.member_type !== memberType) return false;
@@ -461,8 +465,11 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
           if (isOrgAdmin(session)) {
             if (body.groupId !== undefined) {
-              assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(body.groupId)), '请选择有效的管理分组');
-              groupId = body.groupId;
+              const nextGid = body.groupId ? String(body.groupId).trim() : null;
+              if (nextGid) {
+                assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(nextGid)), '请选择有效的管理分组');
+              }
+              groupId = nextGid;
             }
             if (body.role !== undefined) {
               assert(['user', 'group_admin', 'org_admin'].includes(body.role), '角色无效');
@@ -601,15 +608,54 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (url.pathname === '/api/users/import' && req.method === 'POST') {
         requireManager(session);
         const body = await readJsonBody(req);
-        requireManagesGroup(db, session, body.groupId);
-        assert(Array.isArray(body.openIds) && body.openIds.length >= 1 && body.openIds.length <= 100, '请选择 1 至 100 位成员');
+        const targetGroupId = body.groupId ? String(body.groupId).trim() : null;
+        if (targetGroupId) {
+          requireManagesGroup(db, session, targetGroupId);
+        } else {
+          requireOrgAdmin(session);
+        }
+        assert(Array.isArray(body.openIds) && body.openIds.length >= 1 && body.openIds.length <= 500, '请选择 1 至 500 位成员');
         const dir = await fetchDirectory();
         const result = applyDirectorySync(db, dir, session, {
           importOpenIds: body.openIds,
-          targetGroupId: body.groupId,
+          targetGroupId,
           adminOpenIds: config.adminOpenIds,
         });
         return json(200, result);
+      }
+
+      if (url.pathname === '/api/users/batch-group' && req.method === 'POST') {
+        requireOrgAdmin(session);
+        const body = await readJsonBody(req);
+        assert(Array.isArray(body.userIds) && body.userIds.length >= 1 && body.userIds.length <= 500, '请选择 1 至 500 位成员');
+        const targetGroupId = body.groupId ? String(body.groupId).trim() : null;
+        let groupName = '未分配分组';
+        if (targetGroupId) {
+          const g = db.prepare('SELECT id, name FROM attendance_groups WHERE id = ?').get(targetGroupId);
+          assert(Boolean(g), '请选择有效的管理分组');
+          groupName = g.name;
+        }
+        const uniqueIds = [...new Set(body.userIds.map(String).filter(Boolean))];
+        const nowIso = new Date(nowMs).toISOString();
+        const updatedCount = withTransaction(db, () => {
+          const stmt = db.prepare('UPDATE users SET group_id = ?, updated_at = ? WHERE id = ? AND active = 1');
+          let count = 0;
+          for (const uid of uniqueIds) {
+            const info = stmt.run(targetGroupId, nowIso, uid);
+            count += info.changes || 0;
+          }
+          writeAuditLog(db, {
+            actorId: session.userId,
+            actorName: session.name,
+            action: 'user.batch_group',
+            targetType: 'group',
+            targetId: targetGroupId || 'unassigned',
+            summary: `批量分配 ${count} 位成员至「${groupName}」`,
+            detail: { count, groupId: targetGroupId },
+          });
+          return count;
+        });
+        return json(200, { updatedCount, groupId: targetGroupId, groupName });
       }
 
       // ============ Locations & AMap Proxy ============

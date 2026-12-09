@@ -69,10 +69,10 @@ export function LocationsPage({ boot, onToast }: Props) {
       };
       if (drawerItem?.isNew) {
         await api('/api/locations', payload, 'POST');
-        onToast('考勤基地已添加', 'success');
+        onToast('工作基地已添加', 'success');
       } else {
         await api(`/api/locations/${encodeURIComponent(drawerItem.id)}`, payload, 'PATCH');
-        onToast('考勤基地已更新', 'success');
+        onToast('工作基地已更新', 'success');
       }
       setDrawerItem(null);
       await load();
@@ -84,10 +84,10 @@ export function LocationsPage({ boot, onToast }: Props) {
   };
 
   const handleDelete = async (loc: LocationItem) => {
-    if (!confirm(`确定移除考勤地点「${loc.name}」吗？历史上下线记录会保留。`)) return;
+    if (!confirm(`确定移除工作基地「${loc.name}」吗？历史上下线记录会保留。`)) return;
     try {
       await api(`/api/locations/${encodeURIComponent(loc.id)}`, {}, 'DELETE');
-      onToast('已删除考勤地点', 'success');
+      onToast('已删除工作基地', 'success');
       await load();
     } catch (err: any) {
       onToast(err.message, 'error');
@@ -108,7 +108,7 @@ export function LocationsPage({ boot, onToast }: Props) {
       {loading ? (
         <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>加载中…</div></div>
       ) : locations.length === 0 ? (
-        <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>尚未添加考勤地点，请先点击右上角新增。</div></div>
+        <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>尚未添加工作基地，请先点击右上角新增。</div></div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 14 }}>
           {locations.map(loc => (
@@ -147,7 +147,7 @@ export function LocationsPage({ boot, onToast }: Props) {
 
       <Drawer
         open={Boolean(drawerItem)}
-        title={drawerItem?.isNew ? '新增考勤地点' : `编辑地点 · ${drawerItem?.name}`}
+        title={drawerItem?.isNew ? '新增工作基地' : `编辑基地 · ${drawerItem?.name}`}
         onClose={() => setDrawerItem(null)}
         footer={
           <>

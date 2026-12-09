@@ -227,7 +227,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
               }}
             >
               <option value="primary_workstation">跟随成员主工位基地（推荐）</option>
-              <option value="fixed">指定固定考勤地点</option>
+              <option value="fixed">指定固定工作基地</option>
             </select>
             {s.locationMode === 'fixed' && (
               <select
@@ -287,7 +287,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
               {isManager && (
                 <select className="ud-select" style={{ width: 160 }} value={groupFilter} onChange={e => setGroupFilter(e.target.value)}>
-                  <option value="">全部考勤组</option>
+                  <option value="">全部分组</option>
                   {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                 </select>
               )}
@@ -410,7 +410,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
                     <td><strong>{r.name}</strong></td>
                     <td>
                       <span className="ud-tag blue">
-                        {r.scopeType === 'group' ? `考勤组：${groups.find(g => g.id === r.scopeId)?.name || r.scopeId}` : '个人专属规则'}
+                        {r.scopeType === 'group' ? `分组：${groups.find(g => g.id === r.scopeId)?.name || r.scopeId}` : '个人专属规则'}
                       </span>
                     </td>
                     <td>{r.weekdays.map((d: number) => `周${WEEKDAY_LABELS[d - 1]}`).join('、')}</td>
@@ -528,7 +528,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
             <div className="ud-field">
               <label className="ud-field-label">适用维度</label>
               <select className="ud-select" value={rScopeType} onChange={e => setRScopeType(e.target.value as any)}>
-                <option value="group">整个考勤组</option>
+                <option value="group">整个管理分组</option>
                 <option value="user">单个成员专属</option>
               </select>
             </div>

@@ -60,7 +60,7 @@ export function ReportsPage({ boot, onToast }: Props) {
       const res = await api(`/api/reports?${buildQuery()}`);
       setReport(res);
     } catch (e: any) {
-      onToast(e.message || '生成考勤报告失败', 'error');
+      onToast(e.message || '生成上下线报告失败', 'error');
     } finally {
       setLoading(false);
     }
@@ -126,7 +126,7 @@ export function ReportsPage({ boot, onToast }: Props) {
 
           {isManager && (
             <select className="ud-select" style={{ width: 140 }} value={groupId} onChange={e => setGroupId(e.target.value)}>
-              <option value="">全部考勤组</option>
+              <option value="">全部分组</option>
               {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
           )}
@@ -297,7 +297,7 @@ export function ReportsPage({ boot, onToast }: Props) {
             <table className="ud-table">
               <thead>
                 <tr>
-                  <th>考勤基地 / 地点</th>
+                  <th>工作基地 / 地点</th>
                   <th>出勤率</th>
                   <th>应上线</th>
                   <th>正常</th>
@@ -398,7 +398,7 @@ export function ReportsPage({ boot, onToast }: Props) {
           </div>
           <div className="ud-field">
             <label className="ud-field-label">详细说明 *</label>
-            <textarea className="ud-textarea" value={reasonDetail} onChange={e => setReasonDetail(e.target.value)} required placeholder="请说明具体情况，组长或管理员审核通过后考勤自动转为正常" />
+            <textarea className="ud-textarea" value={reasonDetail} onChange={e => setReasonDetail(e.target.value)} required placeholder="请说明具体情况，分组负责人或管理员审核通过后状态自动转为正常" />
           </div>
         </form>
       </Drawer>

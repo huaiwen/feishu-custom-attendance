@@ -15,10 +15,10 @@ export function validateSegments(rawSegments, db, { allowPrimaryMode = true } = 
     assert(startMin < endMin, '时段结束时间必须晚于开始时间（不支持跨天班次）');
     const locationMode = seg.locationMode === 'primary_workstation' ? 'primary_workstation' : 'fixed';
     if (locationMode === 'primary_workstation') {
-      assert(allowPrimaryMode, '当前排班需要指定具体考勤地点');
+      assert(allowPrimaryMode, '当前排班需要指定具体工作基地');
       return { start: seg.start, end: seg.end, locationMode: 'primary_workstation', locationId: null };
     }
-    assert(typeof seg.locationId === 'string' && activeLocs.has(seg.locationId), '请选择有效的考勤地点');
+    assert(typeof seg.locationId === 'string' && activeLocs.has(seg.locationId), '请选择有效的工作基地');
     return { start: seg.start, end: seg.end, locationMode: 'fixed', locationId: seg.locationId };
   }).sort((a, b) => a.start.localeCompare(b.start));
 
@@ -31,10 +31,10 @@ export function validateSegments(rawSegments, db, { allowPrimaryMode = true } = 
 export function validateRuleInput(input, db) {
   assertObject(input);
   const scopeType = input.scopeType;
-  assert(scopeType === 'group' || scopeType === 'user', '排班规则范围须为考勤组或成员');
+  assert(scopeType === 'group' || scopeType === 'user', '排班规则范围须为分组或成员');
   const scopeId = cleanText(input.scopeId, '规则对象', 100, true);
   if (scopeType === 'group') {
-    assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(scopeId)), '所选考勤组不存在');
+    assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(scopeId)), '所选分组不存在');
   } else {
     assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(scopeId)), '所选成员不存在或已移除');
   }

@@ -142,7 +142,7 @@ export function createFeishuSdkApi(config) {
         params: { user_id_type: 'open_id', idempotency_key: key },
         data: {
           summary,
-          description: '来自灵活考勤的已通过审批',
+          description: '来自上线助手的已通过审批',
           start_time: { timestamp: String(Math.floor(Date.parse(range.start) / 1000)), timezone: 'Asia/Shanghai' },
           end_time: { timestamp: String(Math.floor(Date.parse(range.end) / 1000)), timezone: 'Asia/Shanghai' },
           visibility: 'private',

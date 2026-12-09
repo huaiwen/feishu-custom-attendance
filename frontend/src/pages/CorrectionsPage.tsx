@@ -74,7 +74,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       await api('/api/attendance/manual-correct', {
         userId: mUserId, date: mDate, segmentIndex: Number(mSeg), kind: mKind, status: mStatus, note: mNote,
       });
-      onToast('已人工修正该考勤节点并记录审计日志', 'success');
+      onToast('已人工修正该上下线节点并记录审计日志', 'success');
       setManualOpen(false);
       setMNote('');
     } catch (e: any) {
@@ -108,7 +108,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
             <thead>
               <tr>
                 <th>成员</th>
-                <th>日期 / 考勤节点</th>
+                <th>日期 / 节点</th>
                 <th>应上线基地与工位</th>
                 <th>原状态 / 申诉原因</th>
                 <th>状态</th>
@@ -119,7 +119,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               {loading ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
               ) : items.length === 0 ? (
-                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补登或异常申诉记录。成员可在「今日上线」或「考勤报告」中针对未上线/晚到节点直接发起。</td></tr>
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补登或异常申诉记录。成员可在「今日上线」或「上下线报告」中针对未上线/晚到节点直接发起。</td></tr>
               ) : items.map(item => (
                 <tr key={item.id}>
                   <td>
@@ -188,7 +188,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           <div style={{ display: 'grid', gap: 12 }}>
             <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', fontSize: 13, lineHeight: 1.8 }}>
               <div><strong>地点与工位：</strong>{reviewing.locationName}{reviewing.workstationLabel ? `（${reviewing.workstationLabel}）` : ''}</div>
-              <div><strong>原考勤状态：</strong><StatusTag status={reviewing.originalStatus} /></div>
+              <div><strong>原节点状态：</strong><StatusTag status={reviewing.originalStatus} /></div>
               <div><strong>申诉原因：</strong>{reviewing.reasonLabel}</div>
               <div><strong>详细说明：</strong>{reviewing.reasonDetail}</div>
               <div><strong>申请补登时间：</strong>{reviewing.requestedTime}</div>

@@ -60,11 +60,11 @@ export function AmapPicker({ mode, mapConfigured, latitude, longitude, radius, o
         const lng = Number(ev.lnglat.getLng().toFixed(6));
         const lat = Number(ev.lnglat.getLat().toFixed(6));
         onSelect({ latitude: lat, longitude: lng });
-        setStatus(`已选定考勤中心（${lat}, ${lng}）· 半径 ${radius} 米`);
+        setStatus(`已选定定位中心（${lat}, ${lng}）· 半径 ${radius} 米`);
       });
       mapRef.current = map;
       if (hasCoord) renderFence(longitude as number, latitude as number, radius);
-      setStatus('搜索园区/大楼，或在地图上直接点击选取考勤中心');
+      setStatus('搜索园区/大楼，或在地图上直接点击选取定位中心');
     }).catch(err => {
       if (alive) setStatus(err.message || '高德地图加载失败，可手动填写坐标');
     });
@@ -109,7 +109,7 @@ export function AmapPicker({ mode, mapConfigured, latitude, longitude, radius, o
     try {
       const pos = await acquirePosition(mode);
       mapRef.current?.setZoomAndCenter(17, [pos.longitude, pos.latitude]);
-      setStatus('已定位到你附近，请点击地图确认考勤中心');
+      setStatus('已定位到你附近，请点击地图确认定位中心');
     } catch (e: any) {
       setStatus(e.message || '无法获取当前位置，请直接搜索地点');
     }

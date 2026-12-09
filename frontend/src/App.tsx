@@ -40,7 +40,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: 'requests', label: '请假与加班', mobileLabel: '申请', icon: CalendarPlus, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'dashboard', label: '实时看板', mobileLabel: '看板', icon: LayoutDashboard, group: 'manage', roles: ['group_admin', 'org_admin'] },
   { key: 'workstations', label: '工位看板', mobileLabel: '工位', icon: Armchair, group: 'manage', roles: ['group_admin', 'org_admin'] },
-  { key: 'reports', label: '考勤报告', mobileLabel: '报告', icon: BarChart3, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
+  { key: 'reports', label: '上下线报告', mobileLabel: '报告', icon: BarChart3, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'corrections', label: '补登与申诉', mobileLabel: '补登', icon: ClipboardCheck, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'schedules', label: '排班管理', mobileLabel: '排班', icon: CalendarDays, group: 'manage', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'users', label: '成员与工位', mobileLabel: '成员', icon: Users, group: 'manage', roles: ['group_admin', 'org_admin'] },
@@ -98,7 +98,7 @@ export function App() {
           setAuthError({ status: 401, message: ssoErr.message || '飞书自动免登未完成，请点击登录' });
         }
       } else {
-        setAuthError({ status: err?.status || 500, message: err?.message || '无法连接考勤服务' });
+        setAuthError({ status: err?.status || 500, message: err?.message || '无法连接上线助手服务' });
       }
     } finally {
       setLoading(false);
@@ -182,7 +182,7 @@ export function App() {
   if (loading && !boot) {
     return (
       <div style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', color: 'var(--ink-secondary)' }}>
-        正在连接飞书灵活考勤…
+        正在连接飞书上线助手…
       </div>
     );
   }
@@ -195,7 +195,7 @@ export function App() {
             <div className="lark-brand-icon" style={{ width: 48, height: 48, margin: '0 auto', borderRadius: 12 }}>
               <CheckCircle2 size={26} />
             </div>
-            <h1 style={{ fontSize: 18 }}>登录灵活考勤</h1>
+            <h1 style={{ fontSize: 18 }}>登录上线助手</h1>
             <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>{authError?.message || '请使用飞书企业身份进入'}</p>
             {authError?.status === 401 || authError?.status === 403 ? (
               <a className="ud-btn primary lg" href={`/auth/login?view=${encodeURIComponent(location.hash.slice(1))}`}>
@@ -241,7 +241,7 @@ export function App() {
   const mobilePrimary = mobilePrimaryKeys.map(k => visibleNav.find(n => n.key === k)).filter(Boolean) as NavMeta[];
   const mobileMore = visibleNav.filter(n => !mobilePrimaryKeys.includes(n.key));
 
-  const roleText = boot.session.role === 'org_admin' ? '组织管理员' : boot.session.role === 'group_admin' ? '考勤组长' : '普通成员';
+  const roleText = boot.session.role === 'org_admin' ? '组织管理员' : boot.session.role === 'group_admin' ? '分组负责人' : '普通成员';
 
   return (
     <div className="lark-shell">
@@ -249,7 +249,7 @@ export function App() {
       <aside className="lark-sidebar">
         <div className="lark-brand">
           <div className="lark-brand-icon"><CheckCircle2 size={18} /></div>
-          <span>灵活考勤</span>
+          <span>上线助手</span>
           {boot.mode === 'demo' && <span className="ud-tag blue" style={{ marginLeft: 'auto', fontSize: 11 }}>演示</span>}
         </div>
 
@@ -335,7 +335,7 @@ export function App() {
       <div className="lark-main-wrap">
         <header className="lark-topbar">
           <div className="lark-topbar-title">
-            <h1>{currentNav?.label || '灵活考勤'}</h1>
+            <h1>{currentNav?.label || '上线助手'}</h1>
             {boot.session.previewing && <span className="ud-tag amber">只读预览：{roleText}</span>}
           </div>
           <div className="lark-topbar-right">

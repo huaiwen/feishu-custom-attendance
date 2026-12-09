@@ -102,7 +102,7 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
           </div>
           <button className="ud-btn sm" onClick={() => load(period)}><RefreshCw size={13} />刷新</button>
           <button className="ud-btn sm primary" onClick={() => onNavigate('reports')}>
-            多维考勤报告 <ArrowRight size={13} />
+            多维上下线报告 <ArrowRight size={13} />
           </button>
         </div>
       </div>
@@ -116,7 +116,7 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
       {siteCards.length === 0 ? (
         <div className="ud-card">
           <div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>
-            今日暂无已生效排班。请前往「排班管理」为考勤组设置常规周规则，并为成员绑定工位。
+            今日暂无已生效排班。请前往「排班管理」为管理分组设置常规周规则，并为成员绑定工位。
           </div>
         </div>
       ) : (

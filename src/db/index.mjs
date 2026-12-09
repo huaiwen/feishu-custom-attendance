@@ -82,7 +82,7 @@ function ensureDefaultData(db, { mode, seedDemo }) {
     db.prepare(`
       INSERT INTO attendance_groups(id, name, description, class_exempt_mode, created_at, updated_at)
       VALUES (?, ?, ?, 'any_overlap', ?, ?)
-    `).run('default-group', '默认考勤组', '课题组与各实践基地日常考勤组', now, now);
+    `).run('default-group', '默认分组', '课题组与各实践基地日常管理分组', now, now);
   }
 
   const tplCount = db.prepare('SELECT COUNT(*) AS c FROM shift_templates').get().c;
@@ -182,7 +182,7 @@ function ensureDefaultData(db, { mode, seedDemo }) {
   }
 
   db.prepare(`INSERT INTO attendance_groups(id, name, description, class_exempt_mode, created_at, updated_at) VALUES (?, ?, ?, 'any_overlap', ?, ?)`)
-    .run('grp-lab', '大数据智能课题组', '内蒙古大学计算机学院与实践基地研究生考勤', now, now);
+    .run('grp-lab', '大数据智能课题组', '内蒙古大学计算机学院与实践基地研究生日常在位管理', now, now);
 
   const insertUser = db.prepare(`
     INSERT INTO users(

@@ -124,7 +124,7 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
 
   const isDone = Boolean(node?.record);
   const label = node?.kind === 'in' ? '上线' : '下线';
-  const title = test ? '灵活考勤 · 测试提醒' : isDone ? `${label}成功` : `${label}提醒`;
+  const title = test ? '上线助手 · 测试提醒' : isDone ? `${label}成功` : `${label}提醒`;
   const progress = remaining.length > 0
     ? `今日还剩 ${remaining.length} 次待上线/下线`
     : total > 0 ? '今日上下线已全部完成' : '今日无须上线';
@@ -168,7 +168,7 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
         }] : []),
         {
           tag: 'button',
-          text: { tag: 'plain_text', content: canPunch ? `立即定位${label}` : isDone ? '查看上下线记录' : '打开灵活考勤' },
+          text: { tag: 'plain_text', content: canPunch ? `立即定位${label}` : isDone ? '查看上下线记录' : '打开上线助手' },
           type: 'primary_filled',
           width: 'fill',
           size: 'large',
@@ -352,10 +352,10 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
 
           const card = buildInfoCard(
             config,
-            '考勤异常汇总',
+            '上下线异常汇总',
             `${today} ${hhmm} · ${issues.length} 条需关注`,
             lines.join('\n'),
-            '查看考勤报告',
+            '查看上下线报告',
             `${config.baseUrl}/#reports`,
             issues.length > 0 ? 'orange' : 'green',
           );
@@ -382,7 +382,7 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
         config,
         '新的补登 / 异常申诉',
         `${applicant.name} · ${reqRow.date}`,
-        `基地工位：${reqRow.location_name}${reqRow.workstation_label ? `（${reqRow.workstation_label}）` : ''}\n考勤节点：${reqRow.requested_time} ${reqRow.kind === 'in' ? '上线' : '下线'}（原状态：${STATUS_LABELS[reqRow.original_status] || reqRow.original_status}）\n申诉说明：${reqRow.reason_detail}`,
+        `基地工位：${reqRow.location_name}${reqRow.workstation_label ? `（${reqRow.workstation_label}）` : ''}\n节点：${reqRow.requested_time} ${reqRow.kind === 'in' ? '上线' : '下线'}（原状态：${STATUS_LABELS[reqRow.original_status] || reqRow.original_status}）\n申诉说明：${reqRow.reason_detail}`,
         '前往审核处理',
         `${config.baseUrl}/#corrections`,
         'blue',

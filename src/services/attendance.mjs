@@ -178,7 +178,7 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
   assert(Boolean(segment), '指定的时段不存在');
   const onLeave = kind === 'in' ? segment.inOnLeave : segment.outOnLeave;
   assert(!onLeave, '该时段已通过请假审批，已自动免登');
-  assert(!segment.missingLocation && segment.locationId, '尚未绑定主工位或考勤基地，请联系管理员设置工位');
+  assert(!segment.missingLocation && segment.locationId, '尚未绑定主工位或工作基地，请联系管理员设置工位');
 
   const location = ctx.locationsById.get(segment.locationId);
   assert(Boolean(location), '排班地点不存在，请联系管理员');
@@ -258,7 +258,7 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
 
 export function createCorrectionRequest(db, user, input, now = new Date()) {
   assertObject(input);
-  const date = cleanText(input.date, '考勤日期', 20, true);
+  const date = cleanText(input.date, '日期', 20, true);
   assert(validDate(date), '日期格式须为 YYYY-MM-DD');
   const segmentIndex = Number(input.segmentIndex);
   assert(Number.isInteger(segmentIndex) && segmentIndex >= 0, '时段序号无效');

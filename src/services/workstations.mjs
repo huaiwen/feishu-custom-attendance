@@ -44,7 +44,7 @@ export function parseLayoutJson(raw) {
 export function saveLocationLayout(db, actor, locationId, input) {
   assertObject(input);
   const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId);
-  assert(Boolean(loc), '考勤基地不存在', 404);
+  assert(Boolean(loc), '工作基地不存在', 404);
 
   const cols = cleanNumber(Number(input.cols), '网格列数', 1, 16);
   const rows = cleanNumber(Number(input.rows), '网格行数', 1, 20);
@@ -148,9 +148,9 @@ export function listWorkstations(db, { locationId = '', includeInactive = false 
 
 export function saveWorkstation(db, actor, id, input) {
   assertObject(input);
-  const locationId = cleanText(input.locationId, '考勤地点', 100, true);
+  const locationId = cleanText(input.locationId, '工作基地', 100, true);
   const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId);
-  assert(Boolean(loc), '请选择有效的考勤地点');
+  assert(Boolean(loc), '请选择有效的工作基地');
   const code = cleanText(input.code, '工位编号', 40, true);
   const zone = cleanText(input.zone, '区域/排号', 40);
   const buildingRoom = cleanText(input.buildingRoom, '房间/楼层', 80);
@@ -215,9 +215,9 @@ export function saveWorkstation(db, actor, id, input) {
 
 export function batchCreateWorkstations(db, actor, input) {
   assertObject(input);
-  const locationId = cleanText(input.locationId, '考勤地点', 100, true);
+  const locationId = cleanText(input.locationId, '工作基地', 100, true);
   const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId);
-  assert(Boolean(loc), '请选择有效的考勤地点');
+  assert(Boolean(loc), '请选择有效的工作基地');
   const zone = cleanText(input.zone, '区域/排号', 40);
   const buildingRoom = cleanText(input.buildingRoom, '房间/楼层', 80);
   const seatType = input.seatType || 'dedicated';
@@ -290,8 +290,8 @@ export function setUserWorkstations(db, actor, userId, items) {
       assertObject(item);
       let workstationId = item.workstationId ? cleanText(item.workstationId, '工位', 100) : '';
       if (!workstationId) {
-        const locationId = cleanText(item.locationId, '考勤地点', 100, true);
-        assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(locationId)), '考勤地点无效');
+        const locationId = cleanText(item.locationId, '工作基地', 100, true);
+        assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(locationId)), '工作基地无效');
         const code = cleanText(item.code || item.seatCode, '工位编号', 40, true);
         const buildingRoom = cleanText(item.buildingRoom, '房间/区域', 80);
         const existing = db.prepare('SELECT id FROM workstations WHERE location_id = ? AND code = ?').get(locationId, code);

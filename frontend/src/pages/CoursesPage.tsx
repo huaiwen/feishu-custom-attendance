@@ -102,7 +102,7 @@ export function CoursesPage({ boot, onToast }: Props) {
       const res = await api<{ courses: CourseItem[] }>(`/api/users/${encodeURIComponent(targetUserId)}/courses`, { courses }, 'PUT');
       setCourses(res.courses);
       setDirty(false);
-      onToast('课表已保存，考勤与共享工位状态已自动联动更新', 'success');
+      onToast('课表已保存，上下线与共享工位状态已自动联动更新', 'success');
     } catch (err: any) {
       onToast(err.message || '保存失败', 'error');
     } finally {

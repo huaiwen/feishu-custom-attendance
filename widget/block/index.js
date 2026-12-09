@@ -31,7 +31,7 @@ function loadAttendance() {
               this.lastLoaded = Date.now();
               finish({ date: day.date, remaining: day.remaining.length, completed: day.completed, total: day.total,
                 leadGroup: day.leadership?.groupName || '',
-                leadRole: day.leadership?.groupCount > 1 ? '考勤组长 · 共 ' + day.leadership.groupCount + ' 组' : '考勤组长',
+                leadRole: day.leadership?.groupCount > 1 ? '分组负责人 · 共 ' + day.leadership.groupCount + ' 组' : '分组负责人',
                 punches: (day.punches || day.remaining).slice(0, 2).map(p => ({
                   label: p.time + ' ' + (p.kind === 'in' ? '上线' : '下线') + ' · ' + p.locationName,
                   status: p.done ? '已完成' : p.expired ? '未上线' : '待上线'
@@ -78,12 +78,12 @@ Block({
     refresh: loadAttendance,
     openRecords() {
       tt.openSchema({ schema: 'https://applink.feishu.cn/client/web_app/open?appId=' + encodeURIComponent(appId) + '&lk_target_url=' + encodeURIComponent(baseUrl + '/#records'), external: false,
-        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开灵活考勤' }) });
+        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开上线助手' }) });
     },
     openAttendance() {
       const target = baseUrl + (this.data.canPunch ? '/#checkin' : '/#records');
       tt.openSchema({ schema: 'https://applink.feishu.cn/client/web_app/open?appId=' + encodeURIComponent(appId) + '&lk_target_url=' + encodeURIComponent(target), external: false,
-        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开灵活考勤' }) });
+        fail: () => this.setData({ error: '暂时无法打开，请从工作台打开上线助手' }) });
     }
   }
 });

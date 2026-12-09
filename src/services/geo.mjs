@@ -80,7 +80,7 @@ export function distanceMeters(lat1, lon1, lat2, lon2) {
  */
 export function evaluateLocation(location, input, now = new Date()) {
   assertObject(input);
-  assert(location, '请选择有效的考勤地点');
+  assert(location, '请选择有效的工作基地');
   const coordinateSystem = input.coordinateSystem;
   assert(coordinateSystem === 'wgs84' || coordinateSystem === 'gcj02', '定位坐标系必须为 wgs84 或 gcj02，请重新获取位置');
 

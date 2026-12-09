@@ -49,7 +49,7 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
     if (previewRole.startsWith('group:')) {
       const gid = previewRole.slice(6);
       const exists = db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(gid);
-      assert(Boolean(exists), '请选择有效的预览考勤组', 400);
+      assert(Boolean(exists), '请选择有效的预览分组', 400);
       return { ...base, role: 'group_admin', managedGroupIds: [gid], previewing: true };
     }
     assert(false, '无效的角色预览参数', 400);
@@ -90,12 +90,12 @@ export function requireOrgAdmin(session) {
 
 export function requireManager(session) {
   requireAuth(session);
-  assert(isManager(session), '此操作需要考勤组管理员或组织管理员权限', 403);
+  assert(isManager(session), '此操作需要分组负责人或组织管理员权限', 403);
 }
 
 export function requireManagesGroup(db, session, groupId) {
   requireManager(session);
   const group = db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(groupId);
-  assert(Boolean(group), '请选择有效的考勤组', 400);
-  assert(managesGroup(session, groupId), '只能管理自己负责的考勤组', 403);
+  assert(Boolean(group), '请选择有效的管理分组', 400);
+  assert(managesGroup(session, groupId), '只能管理自己负责的分组', 403);
 }

@@ -404,7 +404,7 @@ export function WorkstationsPage({ boot, onToast }: Props) {
       >
         <form id="desk-form" onSubmit={handleSaveDesk}>
           <div className="ud-field">
-            <label className="ud-field-label">所属基地 / 考勤地点</label>
+            <label className="ud-field-label">所属工作基地</label>
             <select className="ud-select" value={formLoc} onChange={e => setFormLoc(e.target.value)} required>
               <option value="">请选择基地</option>
               {locations.map(l => <option key={l.id} value={l.id}>{l.name}{l.seatPrefix ? `（前缀 ${l.seatPrefix}）` : ''}</option>)}

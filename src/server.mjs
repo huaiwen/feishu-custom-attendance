@@ -187,7 +187,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       throw new AppError('此账号不属于配置的企业', 403);
     }
     const user = ensureBootstrapAdminUser(identity);
-    assert(Boolean(user && user.active && user.feishu_status === 'active'), '你尚未加入考勤系统或账号已停用，请联系组织管理员', 403);
+    assert(Boolean(user && user.active && user.feishu_status === 'active'), '你尚未加入上线助手或账号已停用，请联系组织管理员', 403);
     const sid = randomBytes(32).toString('hex');
     const nowMs = Date.now();
     db.prepare('INSERT INTO sessions(id, open_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
@@ -247,7 +247,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         finally { widgetConcurrent--; }
         if (config.tenantKey && identity.tenantKey !== config.tenantKey) throw new AppError('此账号不属于本组织', 403);
         const user = db.prepare("SELECT * FROM users WHERE open_id = ? AND active = 1 AND feishu_status = 'active'").get(identity.openId);
-        assert(Boolean(user), '尚未加入考勤或账号已停用，请联系组织管理员', 403);
+        assert(Boolean(user), '尚未加入上线助手或账号已停用，请联系组织管理员', 403);
         return json(200, buildWidgetPayload(db, user, new Date(nowMs)));
       }
 
@@ -412,7 +412,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const departmentPath = cleanText(body.departmentPath, '部门', 120);
         const memberType = ['teacher', 'phd', 'master', 'staff', 'visitor'].includes(body.memberType) ? body.memberType : 'phd';
         const groupId = body.groupId || 'default-group';
-        assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(groupId)), '考勤组不存在');
+        assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(groupId)), '管理分组不存在');
         const id = randomUUID();
         const nowIso = new Date(nowMs).toISOString();
         db.prepare(`
@@ -438,7 +438,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const target = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(targetId);
         assert(Boolean(target), '成员不存在或已移除', 404);
         if (!isOrgAdmin(session)) {
-          assert(managesGroup(session, target.group_id), '只能编辑自己负责考勤组的成员资料', 403);
+          assert(managesGroup(session, target.group_id), '只能编辑自己负责分组的成员资料', 403);
         }
         const body = await readJsonBody(req);
         const nowIso = new Date(nowMs).toISOString();
@@ -461,7 +461,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
           if (isOrgAdmin(session)) {
             if (body.groupId !== undefined) {
-              assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(body.groupId)), '请选择有效的考勤组');
+              assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(body.groupId)), '请选择有效的管理分组');
               groupId = body.groupId;
             }
             if (body.role !== undefined) {
@@ -473,11 +473,11 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             }
             if (Array.isArray(body.managedGroupIds)) {
               const uniqueGids = [...new Set(body.managedGroupIds)];
-              if (role === 'group_admin') assert(uniqueGids.length > 0, '考勤组长至少需负责一个考勤组');
+              if (role === 'group_admin') assert(uniqueGids.length > 0, '分组负责人至少需负责一个分组');
               db.prepare('DELETE FROM group_admins WHERE user_id = ?').run(targetId);
               if (role === 'group_admin') {
                 for (const gid of uniqueGids) {
-                  assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(gid)), '负责考勤组不存在');
+                  assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(gid)), '负责分组不存在');
                   db.prepare('INSERT INTO group_admins(group_id, user_id) VALUES (?, ?)').run(gid, targetId);
                 }
               }
@@ -529,7 +529,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             action: 'user.remove',
             targetType: 'user',
             targetId,
-            summary: `移出考勤名单：${target.name}`,
+            summary: `移出上线名单：${target.name}`,
           });
         });
         return json(200, { ok: true });
@@ -664,7 +664,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const id = locMatch[1] ? decodeURIComponent(locMatch[1]) : randomUUID();
 
         if (req.method === 'PATCH') {
-          assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(id)), '考勤地点不存在', 404);
+          assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(id)), '工作基地不存在', 404);
           db.prepare(`
             UPDATE locations SET name = ?, short_name = ?, seat_prefix = ?, address = ?, latitude = ?, longitude = ?, radius = ?,
               coordinate_system = ?, indoor_tolerant = ?, color = ?, updated_at = ?
@@ -682,7 +682,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           action: req.method === 'PATCH' ? 'location.update' : 'location.create',
           targetType: 'location',
           targetId: id,
-          summary: `${req.method === 'PATCH' ? '编辑' : '新增'}考勤基地：${name}（前缀 ${seatPrefix || '无'}，半径 ${radius}m）`,
+          summary: `${req.method === 'PATCH' ? '编辑' : '新增'}工作基地：${name}（前缀 ${seatPrefix || '无'}，半径 ${radius}m）`,
         });
         return json(200, { id });
       }
@@ -691,7 +691,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         requireOrgAdmin(session);
         const id = decodeURIComponent(locMatch[1]);
         const loc = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(id);
-        assert(Boolean(loc), '考勤地点不存在', 404);
+        assert(Boolean(loc), '工作基地不存在', 404);
         const hasDesks = db.prepare('SELECT COUNT(*) AS c FROM workstations WHERE location_id = ? AND active = 1').get(id).c;
         assert(hasDesks === 0, '该地点下仍有未移除的工位，请先清理工位后再删除地点', 409);
         db.prepare('UPDATE locations SET archived = 1, updated_at = ? WHERE id = ?').run(new Date(nowMs).toISOString(), id);
@@ -800,7 +800,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (groupMatch && ((req.method === 'POST' && !groupMatch[1]) || (req.method === 'PATCH' && groupMatch[1]))) {
         requireOrgAdmin(session);
         const body = await readJsonBody(req);
-        const name = cleanText(body.name, '考勤组名称', 80, true);
+        const name = cleanText(body.name, '分组名称', 80, true);
         const description = cleanText(body.description, '说明', 200);
         const classExemptMode = ['any_overlap', 'full_overlap', 'none'].includes(body.classExemptMode) ? body.classExemptMode : 'any_overlap';
         const adminIds = Array.isArray(body.adminIds) ? [...new Set(body.adminIds.filter(Boolean))] : [];
@@ -809,9 +809,9 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
         return withTransaction(db, () => {
           const dup = db.prepare('SELECT id FROM attendance_groups WHERE name = ? AND id != ?').get(name, id);
-          assert(!dup, '考勤组名称已存在', 409);
+          assert(!dup, '分组名称已存在', 409);
           if (req.method === 'PATCH') {
-            assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(id)), '考勤组不存在', 404);
+            assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(id)), '管理分组不存在', 404);
             db.prepare('UPDATE attendance_groups SET name = ?, description = ?, class_exempt_mode = ?, updated_at = ? WHERE id = ?')
               .run(name, description, classExemptMode, nowIso, id);
           } else {
@@ -820,7 +820,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           }
           db.prepare('DELETE FROM group_admins WHERE group_id = ?').run(id);
           for (const uid of adminIds) {
-            assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(uid)), '包含无效的考勤组长');
+            assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(uid)), '包含无效的分组负责人');
             db.prepare('INSERT INTO group_admins(group_id, user_id) VALUES (?, ?)').run(id, uid);
             db.prepare("UPDATE users SET role = CASE WHEN role = 'user' THEN 'group_admin' ELSE role END WHERE id = ?").run(uid);
           }
@@ -831,9 +831,9 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (groupMatch?.[1] && req.method === 'DELETE') {
         requireOrgAdmin(session);
         const id = decodeURIComponent(groupMatch[1]);
-        assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(id)), '考勤组不存在', 404);
+        assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(id)), '管理分组不存在', 404);
         const members = db.prepare('SELECT COUNT(*) AS c FROM users WHERE group_id = ? AND active = 1').get(id).c;
-        assert(members === 0, '该考勤组仍有成员，请先转移成员后再删除', 409);
+        assert(members === 0, '该分组仍有成员，请先转移成员后再删除', 409);
         db.prepare('DELETE FROM schedule_rules WHERE scope_type = \'group\' AND scope_id = ?').run(id);
         db.prepare('DELETE FROM attendance_groups WHERE id = ?').run(id);
         return json(200, { ok: true });

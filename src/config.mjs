@@ -32,7 +32,7 @@ export function parseWorkflowConfig(env = process.env) {
     throw new Error('多维表格配置格式不正确');
   }
   if (enabled && (!appToken || !tableId)) {
-    throw new Error('开启审批联动前，请配置考勤多维表格');
+    throw new Error('开启审批联动前，请配置审批多维表格');
   }
   if (enabled && definitions.leave.code === definitions.overtime.code) {
     throw new Error('请假和加班需要不同的审批定义');

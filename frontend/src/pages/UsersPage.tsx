@@ -11,7 +11,7 @@ interface Props {
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: '组织管理员',
-  group_admin: '考勤组长',
+  group_admin: '分组负责人',
   user: '普通成员',
 };
 
@@ -167,7 +167,7 @@ export function UsersPage({ boot, onToast }: Props) {
     if (!confirm(`确定将「${u.name}」移出名单吗？历史上下线记录会保留。`)) return;
     try {
       await api(`/api/users/${encodeURIComponent(u.id)}`, {}, 'DELETE');
-      onToast('已移出考勤名单', 'success');
+      onToast('已移出上线名单', 'success');
       await loadAll();
     } catch (e: any) {
       onToast(e.message, 'error');
@@ -189,10 +189,10 @@ export function UsersPage({ boot, onToast }: Props) {
       const payload = { name: gName, description: gDesc, classExemptMode: gClassMode, adminIds: gAdmins };
       if (groupDrawer?.isNew) {
         await api('/api/groups', payload, 'POST');
-        onToast('考勤组已创建', 'success');
+        onToast('管理分组已创建', 'success');
       } else {
         await api(`/api/groups/${encodeURIComponent(groupDrawer.id)}`, payload, 'PATCH');
-        onToast('考勤组已更新', 'success');
+        onToast('管理分组已更新', 'success');
       }
       setGroupDrawer(null);
       await loadAll();
@@ -217,7 +217,7 @@ export function UsersPage({ boot, onToast }: Props) {
         </button>
         {isOrgAdmin && (
           <button className={`ud-tab ${tab === 'groups' ? 'active' : ''}`} onClick={() => setTab('groups')}>
-            考勤组管理（{groups.length}）
+            管理分组（{groups.length}）
           </button>
         )}
       </div>
@@ -236,7 +236,7 @@ export function UsersPage({ boot, onToast }: Props) {
               />
             </div>
             <select className="ud-select" style={{ width: 150 }} value={groupFilter} onChange={e => setGroupFilter(e.target.value)}>
-              <option value="">全部考勤组</option>
+              <option value="">全部分组</option>
               {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
             <select className="ud-select" style={{ width: 130 }} value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
@@ -266,7 +266,7 @@ export function UsersPage({ boot, onToast }: Props) {
                   <th>工号 / 身份</th>
                   <th>导师 / 课题组</th>
                   <th>绑定工位（基地 · 座位）</th>
-                  <th>考勤组 / 角色</th>
+                  <th>分组 / 角色</th>
                   <th>状态</th>
                   <th>操作</th>
                 </tr>
@@ -350,19 +350,19 @@ export function UsersPage({ boot, onToast }: Props) {
           <div className="ud-toolbar">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Users size={16} color="var(--lark-blue)" />
-              <strong>考勤组列表</strong>
+              <strong>管理分组列表</strong>
             </div>
             <button className="ud-btn sm primary" style={{ marginLeft: 'auto' }} onClick={() => openEditGroup()}>
-              <Plus size={14} />新建考勤组
+              <Plus size={14} />新建分组
             </button>
           </div>
           <div className="ud-table-wrap">
             <table className="ud-table">
               <thead>
                 <tr>
-                  <th>考勤组名称</th>
+                  <th>分组名称</th>
                   <th>成员人数</th>
-                  <th>考勤组长</th>
+                  <th>分组负责人</th>
                   <th>上课中自动免登策略</th>
                   <th>操作</th>
                 </tr>
@@ -452,7 +452,7 @@ export function UsersPage({ boot, onToast }: Props) {
             {isOrgAdmin && (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div className="ud-field">
-                  <label className="ud-field-label">所属考勤组</label>
+                  <label className="ud-field-label">所属分组</label>
                   <select className="ud-select" value={form.groupId} onChange={e => setForm({ ...form, groupId: e.target.value })}>
                     {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                   </select>
@@ -461,7 +461,7 @@ export function UsersPage({ boot, onToast }: Props) {
                   <label className="ud-field-label">系统角色</label>
                   <select className="ud-select" value={form.role} disabled={editingUser.isBootstrapAdmin} onChange={e => setForm({ ...form, role: e.target.value })}>
                     <option value="user">普通成员</option>
-                    <option value="group_admin">考勤组长</option>
+                    <option value="group_admin">分组负责人</option>
                     <option value="org_admin">组织管理员</option>
                   </select>
                 </div>
@@ -470,7 +470,7 @@ export function UsersPage({ boot, onToast }: Props) {
 
             {isOrgAdmin && form.role === 'group_admin' && (
               <div className="ud-field">
-                <label className="ud-field-label">负责管理的考勤组</label>
+                <label className="ud-field-label">负责管理的分组</label>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   {groups.map(g => (
                     <label key={g.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px', border: '1px solid var(--border-card)', borderRadius: 6, fontSize: 12 }}>
@@ -522,7 +522,7 @@ export function UsersPage({ boot, onToast }: Props) {
               </div>
               {wsDraft.length === 0 ? (
                 <div style={{ padding: 12, borderRadius: 6, border: '1px dashed var(--border-card)', fontSize: 12, color: 'var(--ink-secondary)', textAlign: 'center' }}>
-                  暂未绑定工位。点击右上角添加一个，即可在排班和考勤报告中清晰展示基地与工位。
+                  暂未绑定工位。点击右上角添加一个，即可在排班和上下线报告中清晰展示基地与工位。
                 </div>
               ) : (
                 <div style={{ display: 'grid', gap: 8 }}>
@@ -617,7 +617,7 @@ export function UsersPage({ boot, onToast }: Props) {
         }
       >
         <div className="ud-field">
-          <label className="ud-field-label">导入至考勤组</label>
+          <label className="ud-field-label">导入至分组</label>
           <select className="ud-select" value={importGroup} onChange={e => setImportGroup(e.target.value)}>
             {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
           </select>
@@ -651,18 +651,18 @@ export function UsersPage({ boot, onToast }: Props) {
       {/* Group Create / Edit Drawer */}
       <Drawer
         open={Boolean(groupDrawer)}
-        title={groupDrawer?.isNew ? '新建考勤组' : `编辑考勤组 · ${groupDrawer?.name}`}
+        title={groupDrawer?.isNew ? '新建管理分组' : `编辑分组 · ${groupDrawer?.name}`}
         onClose={() => setGroupDrawer(null)}
         footer={
           <>
             <button type="button" className="ud-btn" onClick={() => setGroupDrawer(null)}>取消</button>
-            <button type="submit" form="group-form" className="ud-btn primary" disabled={saving}>保存考勤组</button>
+            <button type="submit" form="group-form" className="ud-btn primary" disabled={saving}>保存分组</button>
           </>
         }
       >
         <form id="group-form" onSubmit={handleSaveGroup}>
           <div className="ud-field">
-            <label className="ud-field-label">考勤组名称 *</label>
+            <label className="ud-field-label">分组名称 *</label>
             <input className="ud-input" value={gName} onChange={e => setGName(e.target.value)} required placeholder="例如：大数据智能课题组" />
           </div>
           <div className="ud-field">
@@ -678,7 +678,7 @@ export function UsersPage({ boot, onToast }: Props) {
             </select>
           </div>
           <div className="ud-field">
-            <label className="ud-field-label">考勤组长</label>
+            <label className="ud-field-label">分组负责人</label>
             <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--border-card)', borderRadius: 6, padding: 6, display: 'grid', gap: 4 }}>
               {users.map(u => (
                 <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', cursor: 'pointer' }}>

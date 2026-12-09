@@ -60,7 +60,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       const res = await api<TodayPayload>('/api/checkin/today');
       setData(res);
     } catch (e: any) {
-      setError(e.message || '读取今日考勤失败');
+      setError(e.message || '读取今日上下线状态失败');
     } finally {
       setLoading(false);
     }
@@ -149,7 +149,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     try {
       const locs = await api<{ locations: any[] }>('/api/locations');
       const loc = locs.locations.find(l => l.id === activeNode.locationId);
-      if (!loc) throw new Error('未找到对应的演示考勤地点');
+      if (!loc) throw new Error('未找到对应的演示基地地点');
       await api('/api/checkin', {
         date: activeNode.date,
         segmentIndex: activeNode.segmentIndex,
@@ -202,7 +202,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   };
 
   if (loading) {
-    return <div className="checkin-wrap"><div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>正在加载今日考勤…</div></div></div>;
+    return <div className="checkin-wrap"><div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>正在加载今日上下线状态…</div></div></div>;
   }
 
   if (error || !data) {
@@ -318,7 +318,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               </div>
             </div>
             <div>
-              <div style={{ fontWeight: 600, fontSize: 15 }}>{data.schedule.sourceLabel || '今日未安排考勤班次'}</div>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>{data.schedule.sourceLabel || '今日未安排排班时段'}</div>
               <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginTop: 4 }}>
                 今日无排班，好好休息或自由安排科研进度。
               </p>
@@ -397,7 +397,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               <MapPin size={15} color={activeNode.missingLocation ? 'var(--red)' : 'var(--lark-blue)'} style={{ flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {activeNode.missingLocation
-                  ? '尚未绑定工位与考勤地点，请联系管理员'
+                  ? '尚未绑定工位与工作基地，请联系管理员'
                   : `${activeNode.locationName}${activeNode.workstationLabel ? ` · ${activeNode.workstationLabel}` : ''}`}
               </span>
             </div>

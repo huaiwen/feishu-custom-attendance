@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Armchair, Plus, Layers, Edit3, Trash2 } from 'lucide-react';
+import { ArrowLeft, Armchair, Plus, Layers, Edit3, Trash2, Search, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem, LocationLayout, UserProfile } from '../types';
 import { Drawer } from './Drawer';
@@ -55,10 +55,18 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
   const [formCode, setFormCode] = useState('');
   const [formType, setFormType] = useState<'dedicated' | 'shared' | 'flexible'>('shared');
   const [formAssignees, setFormAssignees] = useState<string[]>([]);
+  const [assigneeSearch, setAssigneeSearch] = useState('');
   const [formNote, setFormNote] = useState('');
   const [batchCodes, setBatchCodes] = useState('A1-A3, B1-B3, C1-C3\nT1-T2');
 
   const previewCodes = useMemo(() => expandSeatCodes(batchCodes), [batchCodes]);
+  const filteredAssigneeUsers = useMemo(() => {
+    const q = assigneeSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(u =>
+      `${u.name} ${u.employeeNo || ''} ${u.departmentPath || ''} ${u.researchGroup || ''}`.toLowerCase().includes(q),
+    );
+  }, [users, assigneeSearch]);
 
   const loadData = async () => {
     setLoading(true);
@@ -97,6 +105,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
     setFormCode(desk?.code || '');
     setFormType(desk?.seatType || 'shared');
     setFormAssignees(desk?.assignees?.map((a: any) => a.userId) || []);
+    setAssigneeSearch('');
     setFormNote(desk?.note || '');
   };
 
@@ -227,6 +236,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
             canBook={false}
             onSaveLayout={handleSaveLayout}
             onOpenBatchCreate={openBatch}
+            onEditDesk={openEditDesk}
             currentUserId={boot.session.userId}
             isManager={true}
           />
@@ -334,8 +344,43 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
           </div>
           <div className="ud-field">
             <label className="ud-field-label">绑定成员（勾选多人自动成为共享工位）</label>
+            {formAssignees.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {formAssignees.map(uid => {
+                  const u = users.find(x => x.id === uid);
+                  return (
+                    <span key={uid} className="ud-tag blue" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {u?.name || uid}
+                      <button
+                        type="button"
+                        aria-label={`移除 ${u?.name || ''}`}
+                        onClick={() => toggleAssignee(uid)}
+                        style={{ border: 0, background: 'transparent', color: 'inherit', padding: 0, cursor: 'pointer', display: 'inline-flex' }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            <div style={{ position: 'relative', marginBottom: 8 }}>
+              <Search size={13} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ink-tertiary)' }} />
+              <input
+                type="text"
+                className="ud-input"
+                style={{ paddingLeft: 28 }}
+                placeholder="搜索姓名、部门、课题组或工号…"
+                value={assigneeSearch}
+                onChange={e => setAssigneeSearch(e.target.value)}
+              />
+            </div>
             <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--border-card)', borderRadius: 6, padding: 6, display: 'grid', gap: 4 }}>
-              {users.map(u => (
+              {filteredAssigneeUsers.length === 0 ? (
+                <div style={{ padding: 14, textAlign: 'center', fontSize: 12, color: 'var(--ink-secondary)' }}>
+                  未找到匹配的成员
+                </div>
+              ) : filteredAssigneeUsers.map(u => (
                 <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 4, cursor: 'pointer', background: formAssignees.includes(u.id) ? 'var(--lark-blue-tint)' : 'transparent' }}>
                   <input type="checkbox" checked={formAssignees.includes(u.id)} onChange={() => toggleAssignee(u.id)} />
                   <span style={{ fontWeight: 500 }}>{u.name}</span>

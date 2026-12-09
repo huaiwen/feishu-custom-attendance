@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock, Sparkles, Layers } from 'lucide-react';
+import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock, Sparkles, Layers, Edit3 } from 'lucide-react';
 import { formatShanghaiTime } from '../api/client';
 import type { LocationLayout, LayoutCell } from '../types';
 import { Drawer } from './Drawer';
@@ -12,6 +12,7 @@ interface FloorplanBoardProps {
   onCancelBooking?: (bookingId: string) => void;
   onSaveLayout?: (layout: LocationLayout) => Promise<void>;
   onOpenBatchCreate?: () => void;
+  onEditDesk?: (desk: any) => void;
   currentUserId?: string | null;
   isManager?: boolean;
 }
@@ -32,6 +33,7 @@ export function FloorplanBoard({
   onCancelBooking,
   onSaveLayout,
   onOpenBatchCreate,
+  onEditDesk,
   currentUserId,
   isManager = false,
 }: FloorplanBoardProps) {
@@ -203,13 +205,16 @@ export function FloorplanBoard({
 
     const activeBooking = desk.bookings?.[0];
 
+    const clickable = editing || Boolean(onEditDesk);
     return (
       <div
         key={cell.id}
-        style={style}
+        style={{ ...style, cursor: clickable ? 'pointer' : undefined }}
+        title={editing ? '点击调整排布位置' : onEditDesk ? '点击编辑工位与绑定成员' : undefined}
         className={`fp-cell fp-desk status-${desk.status} ${editing ? 'is-editing' : ''}`}
         onClick={() => {
           if (editing) openEditorForSlot(cell.row, cell.col, cell);
+          else if (onEditDesk) onEditDesk(desk);
         }}
       >
         <div className="fp-desk-top">
@@ -351,9 +356,14 @@ export function FloorplanBoard({
                 <span className="fp-legend-item"><i className="fp-dot temp" />空闲 {board.summary.available}</span>
               </div>
               {editable && (
-                <button type="button" className="ud-btn sm" onClick={startEdit}>
-                  编辑排布图
-                </button>
+                <>
+                  {onEditDesk && (
+                    <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>点击工位可直接编辑</span>
+                  )}
+                  <button type="button" className="ud-btn sm" onClick={startEdit}>
+                    编辑排布图
+                  </button>
+                </>
               )}
             </>
           )}
@@ -445,6 +455,21 @@ export function FloorplanBoard({
                     </option>
                   ))}
               </select>
+              {wsId && desksById.get(wsId) && onEditDesk && (
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="ud-btn sm"
+                    onClick={() => {
+                      const target = desksById.get(wsId);
+                      setCellEditor(null);
+                      if (target) onEditDesk(target);
+                    }}
+                  >
+                    <Edit3 size={12} />编辑此工位信息与绑定成员
+                  </button>
+                </div>
+              )}
               {(board.workstations || []).filter((w: any) => !placedDeskIds.has(w.id) || w.id === cellEditor?.existing?.workstationId).length === 0 && (
                 <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span>本基地暂无可摆放工位</span>

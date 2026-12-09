@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Save, Trash2, Info } from 'lucide-react';
+import { BookOpen, Save, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, CourseItem, UserProfile } from '../types';
 import { Drawer } from '../components/Drawer';
@@ -115,19 +115,14 @@ export function CoursesPage({ boot, onToast }: Props) {
 
   return (
     <div>
-      <div className="ud-banner">
-        <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-        <div>
-          按照 <strong>内蒙古大学作息时间</strong>（上午 08:00–09:40、10:00–11:40；下午 14:00–15:40、16:00–17:40），点击对应时间格标出「什么课、在哪上」后保存即可。
-          标记有课的时段将自动显示为 <strong>「上课中」并免登（不计未上线）</strong>，同时把你绑定的共享/固定工位在该半天自动释放给同组同学。
-        </div>
-      </div>
-
       <div className="ud-card">
         <div className="ud-toolbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <BookOpen size={16} color="var(--lark-blue)" />
-            <strong style={{ fontSize: 14 }}>每周课表标记（已标 {courses.length} 节大课）</strong>
+          <div style={{ display: 'grid', gap: 2 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <BookOpen size={16} color="var(--lark-blue)" />
+              <strong style={{ fontSize: 14 }}>每周课表（已标 {courses.length} 节）</strong>
+            </div>
+            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>点击空白格标记课程与教室，有课时段自动免登</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginLeft: 'auto', flexWrap: 'wrap' }}>

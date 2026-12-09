@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarPlus, ExternalLink, RefreshCw, MapPin, Download } from 'lucide-react';
+import { ExternalLink, RefreshCw, MapPin, Download } from 'lucide-react';
 import { api, acquirePosition, formatShanghaiDateTime, isMobileClient } from '../api/client';
 import type { BootstrapData } from '../types';
 import { StatusTag } from '../components/StatusTag';
@@ -35,7 +35,7 @@ export function WorkflowsPage({ boot, onToast }: Props) {
     setBusyId(reqId);
     try {
       await api(`/api/workflows/${encodeURIComponent(reqId)}/calendar`, {});
-      onToast('已提交飞书日历同步，稍后刷新可查看结果', 'success');
+      onToast('已加入日程，稍后可查看状态', 'success');
       await load();
     } catch (e: any) {
       onToast(e.message, 'error');
@@ -59,7 +59,7 @@ export function WorkflowsPage({ boot, onToast }: Props) {
         coordinateSystem: fix.coordinateSystem,
         locatedAt: new Date(fix.timestamp).toISOString(),
       });
-      onToast('加班现场核验通过，正在同步飞书日历', 'success');
+      onToast('到场确认成功，正在加入日程', 'success');
       await load();
     } catch (e: any) {
       onToast(e.message, 'error');
@@ -69,23 +69,16 @@ export function WorkflowsPage({ boot, onToast }: Props) {
   };
 
   if (loading || !data) {
-    return <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>正在读取飞书审批状态…</div></div>;
+    return <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>正在加载申请记录…</div></div>;
   }
 
   return (
     <div>
-      <div className="ud-banner">
-        <CalendarPlus size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-        <div>
-          直接调用 <strong>飞书原生审批</strong> 提交请假与加班。<strong>请假审批通过后，对应时段将自动免登、不计未上线</strong>，并支持一键加入本人飞书日历；加班通过后在获批时段内完成 GPS 现场核验即可加入日历。
-        </div>
-      </div>
-
-      {/* Native Feishu Approval Launch Cards */}
+      {/* Feishu Approval Launch Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14, marginBottom: 18 }}>
         {[
-          { kind: 'leave', title: '发起飞书请假审批', desc: '审批通过后，系统自动将请假时段标为「已请假·免登」，无需补登。' },
-          { kind: 'overtime', title: '发起飞书加班审批', desc: '审批通过后，抵达对应基地完成 GPS 核验即可同步至个人飞书日历。' },
+          { kind: 'leave', title: '请假申请', desc: '审批通过后对应时段自动免登，可加入个人日程。', btn: '发起请假' },
+          { kind: 'overtime', title: '加班申请', desc: '审批通过后到场确认即可记录并加入日程。', btn: '发起加班' },
         ].map(card => (
           <div key={card.kind} className="ud-card">
             <div className="ud-card-body">
@@ -93,10 +86,10 @@ export function WorkflowsPage({ boot, onToast }: Props) {
               <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginBottom: 14 }}>{card.desc}</p>
               {data.enabled && data.definitions?.[card.kind] ? (
                 <a className="ud-btn primary" href={pickLink(data.definitions[card.kind])}>
-                  <ExternalLink size={14} />打开飞书审批表单
+                  <ExternalLink size={14} />{card.btn}
                 </a>
               ) : (
-                <button className="ud-btn" disabled>尚未启用原生审批配置</button>
+                <button className="ud-btn" disabled>暂未开放</button>
               )}
             </div>
           </div>
@@ -105,11 +98,11 @@ export function WorkflowsPage({ boot, onToast }: Props) {
 
       <div className="ud-card">
         <div className="ud-toolbar">
-          <strong>审批同步记录（{data.requests.length}）</strong>
+          <strong>申请记录（{data.requests.length}）</strong>
           <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
-            <button className="ud-btn sm" onClick={load}><RefreshCw size={13} />刷新状态</button>
-            {!boot.session.previewing && (
-              <a className="ud-btn sm" href="/api/workflows.csv" download><Download size={13} />导出申请</a>
+            <button className="ud-btn sm" onClick={load}><RefreshCw size={13} />刷新</button>
+            {!boot.session.previewing && boot.session.role !== 'user' && (
+              <a className="ud-btn sm" href="/api/workflows.csv" download><Download size={13} />导出记录</a>
             )}
           </div>
         </div>
@@ -117,7 +110,7 @@ export function WorkflowsPage({ boot, onToast }: Props) {
         <div className="ud-card-body">
           {data.requests.length === 0 ? (
             <div style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>
-              暂无审批记录。通过上方入口在飞书提交请假或加班后，状态会通过官方长连接自动同步到这里。
+              暂无申请记录，提交后审批进度会自动更新在这里。
             </div>
           ) : (
             <div style={{ display: 'grid', gap: 12 }}>
@@ -162,7 +155,7 @@ export function WorkflowsPage({ boot, onToast }: Props) {
                                       disabled={busyId === `${r.id}:${idx}`}
                                       onClick={() => verifyOvertime(r.id, idx)}
                                     >
-                                      <MapPin size={13} />{busyId === `${r.id}:${idx}` ? '定位核验中…' : 'GPS 核验并加日历'}
+                                      <MapPin size={13} />{busyId === `${r.id}:${idx}` ? '定位确认中…' : '到场确认并加日程'}
                                     </button>
                                   </div>
                                 ) : null}
@@ -175,16 +168,15 @@ export function WorkflowsPage({ boot, onToast }: Props) {
                   )}
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12, color: 'var(--ink-secondary)' }}>
-                    <a href={pickLink(r)}>查看飞书原审批单</a>
+                    <a href={pickLink(r)}>查看审批单</a>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                       {r.isOwn && r.kind === 'leave' && r.status === 'APPROVED' && !r.error && r.calendarStatus === 'none' && (
                         <button className="ud-btn sm primary" disabled={busyId === r.id} onClick={() => syncLeaveCalendar(r.id)}>
-                          加入我的飞书日历
+                          加入日程
                         </button>
                       )}
-                      <span>
-                        日历：{r.calendarStatus === 'synced' ? '已同步' : r.calendarStatus === 'pending' ? '同步中' : '未同步'} · 台账：{r.archiveStatus === 'synced' ? '已归档' : '待归档'}
-                      </span>
+                      {r.calendarStatus === 'synced' && <span className="ud-tag green">已加入日程</span>}
+                      {r.calendarStatus === 'pending' && <span className="ud-tag blue">日程同步中</span>}
                     </div>
                   </div>
                 </div>

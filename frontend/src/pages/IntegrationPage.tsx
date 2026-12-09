@@ -184,9 +184,11 @@ export function IntegrationPage({ boot, onToast }: Props) {
                       <><AlertTriangle size={15} color="var(--amber-ink)" />仅基础字段</>
                     )}
                   </div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 }}>
-                    建议补充开通 <code>contact:user.department:readonly</code> 与 <code>contact:user.employee:readonly</code>。
-                  </div>
+                  {(!caps?.departmentIdsSynced || !caps?.employmentInfoSynced) && (
+                    <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 }}>
+                      建议补充开通 <code>contact:user.department:readonly</code> 与 <code>contact:user.employee:readonly</code>。
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)' }}>

@@ -406,19 +406,18 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               {activeNode.status === 'in_class' ? (
                 <>已标记课程：{activeNode.courses.map(c => `${c.courseName}（${c.start}-${c.end}${c.classroom ? ` · ${c.classroom}` : ''}）`).join('；')}</>
               ) : activeNode.status === 'on_leave' ? (
-                <>飞书请假审批已通过，本时段自动免登且不计未上线。</>
+                <>已请假，本时段免登。</>
               ) : activeNode.record ? (
                 <>
                   状态：<StatusTag status={activeNode.record.status} />
-                  {activeNode.record.distance !== null && <> · 距中心 {activeNode.record.distance} 米（误差 ±{activeNode.record.accuracy} 米）</>}
-                  {activeNode.record.gpsTolerantUsed && <> · 已启用室内 GPS 宽容</>}
+                  {activeNode.record.distance !== null && <> · 距基地 {activeNode.record.distance} 米</>}
                 </>
               ) : activeNode.notOpenYet ? (
-                <>尚未进入有效窗口（上线可提前 60 分钟，下线在本时段开始后开放）。</>
+                <>暂未到时间（上线可提前 1 小时，下线在本时段开始后开放）。</>
               ) : activeNode.status === 'missing' ? (
-                <>该时段窗口已结束。如因定位漂移或临时公务未能上线，可直接发起补登申诉。</>
+                <>该时段已结束，如有特殊情况可直接发起补登。</>
               ) : (
-                <>本时段 {activeNode.scheduledStart}–{activeNode.scheduledEnd} · 纯 GPS 核验（已开启室内精度宽容）</>
+                <>本时段 {activeNode.scheduledStart}–{activeNode.scheduledEnd}</>
               )}
             </div>
 
@@ -511,7 +510,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             <label className="ud-field-label">详细说明</label>
             <textarea
               className="ud-textarea"
-              placeholder="例如：在计算机学院 402 工位室内 GPS 漂移超出围栏，实际 08:55 已到岗。"
+              placeholder="例如：08:55 已到工位，当时室内定位未刷新。"
               value={reasonDetail}
               onChange={e => setReasonDetail(e.target.value)}
               required

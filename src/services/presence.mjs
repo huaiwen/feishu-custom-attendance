@@ -5,7 +5,6 @@ import { clockParts, evaluateLocation, timeToMinutes } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
 
 export const SPOT_CHECK_BONUS_EGGS = 0.05;
-export const PASSES_PER_COUPON = 3;
 
 export function computeUserTrustProfile(db, userId, now = new Date()) {
   const today = clockParts(now).date;
@@ -244,19 +243,19 @@ export function buildSpotCheckCard(config, sc) {
   const passed = sc.status === 'passed';
   const missed = sc.status === 'missed' || sc.status === 'voided';
   const title = passed
-    ? '✨ 秘境奇遇 · 灵气已吸收'
+    ? '✨ 签到彩蛋 · 确认在位！'
     : missed
-      ? '秘境奇遇 · 灵气已飘走'
-      : '✨ 秘境奇遇 · 天降灵气';
+      ? '签到彩蛋 · 彩蛋溜走了'
+      : '✨ 签到彩蛋 · 你没溜吧？';
   const template = passed ? 'green' : missed ? 'orange' : 'purple';
   const lines = [
     `日期：${sc.date}`,
-    `修炼基地：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
+    `基地工位：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
     passed
-      ? `吸收成功！距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}${Number(sc.bonus_eggs || 0) > 0 ? `\n🎁 获赠 +${Number(sc.bonus_eggs)} 彩蛋灵石` : ''}${sc.coupon_awarded ? '\n🎉 已集满 3 次奇遇，额外解锁 1 张「忘签补救符」！' : ''}`
+      ? `确认在位！距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}${Number(sc.bonus_eggs || 0) > 0 ? `\n🎁 顺手领到 +${Number(sc.bonus_eggs)} 颗彩蛋灵石` : ''}`
       : missed
-        ? `截止 ${deadline} 未吸收，本缕奇遇灵气已飘走（若当时临时外出请向组长说明）。`
-        : `检测到你正在工位专心修炼，请在 ${deadline} 前点击下方按钮吸收天降灵气（同步完成在位确认）。\n通过可获 +${SPOT_CHECK_BONUS_EGGS} 彩蛋灵石，集满 ${PASSES_PER_COUPON} 次自动获赠 1 张「忘签补救符」！`,
+        ? `截止 ${deadline} 未确认，彩蛋溜走了（若当时临时外出请向组长说明）。`
+        : `在工位认真干活吗？请在 ${deadline} 前点一下定位确认，顺手领 +${SPOT_CHECK_BONUS_EGGS} 颗彩蛋灵石！`,
   ];
 
   const targetUrl = `${config.baseUrl}/#spotcheck=${encodeURIComponent(sc.id)}`;
@@ -272,7 +271,7 @@ export function buildSpotCheckCard(config, sc) {
         { tag: 'div', text: { tag: 'plain_text', content: lines.join('\n') } },
         ...(!passed && !missed ? [{
           tag: 'button',
-          text: { tag: 'plain_text', content: '立即吸收灵气（定位确认）' },
+          text: { tag: 'plain_text', content: '我在工位！领彩蛋' },
           type: 'primary_filled',
           width: 'fill',
           size: 'large',
@@ -457,31 +456,22 @@ export async function confirmSpotCheck(db, { config, updateCard, userId, spotChe
 
   const nowIso = now.toISOString();
   const bonusEggs = net.networkAnomaly ? 0 : SPOT_CHECK_BONUS_EGGS;
-  let couponAwarded = 0;
 
   if (!net.networkAnomaly) {
-    const uRow = db.prepare('SELECT spot_pass_streak, makeup_coupons FROM users WHERE id = ?').get(userId);
-    const nextStreak = Number(uRow?.spot_pass_streak || 0) + 1;
-    if (nextStreak % PASSES_PER_COUPON === 0) {
-      couponAwarded = 1;
-      db.prepare('UPDATE users SET spot_pass_streak = ?, makeup_coupons = makeup_coupons + 1, updated_at = ? WHERE id = ?')
-        .run(nextStreak, nowIso, userId);
-    } else {
-      db.prepare('UPDATE users SET spot_pass_streak = ?, updated_at = ? WHERE id = ?')
-        .run(nextStreak, nowIso, userId);
-    }
+    db.prepare('UPDATE users SET spot_pass_streak = spot_pass_streak + 1, updated_at = ? WHERE id = ?')
+      .run(nowIso, userId);
   }
 
   db.prepare(`
     UPDATE spot_checks
     SET status = 'passed', responded_at = ?, distance_meters = ?, accuracy_meters = ?,
         client_ip = ?, client_subnet = ?, network_type = ?, network_anomaly = ?, network_anomaly_reason = ?,
-        bonus_eggs = ?, coupon_awarded = ?, updated_at = ?
+        bonus_eggs = ?, coupon_awarded = 0, updated_at = ?
     WHERE id = ?
   `).run(
     nowIso, distance, accuracy,
     net.clientIp, net.clientSubnet, net.networkType, net.networkAnomaly ? 1 : 0, net.networkAnomalyReason,
-    bonusEggs, couponAwarded, nowIso, spotCheckId,
+    bonusEggs, nowIso, spotCheckId,
   );
 
   const updated = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);

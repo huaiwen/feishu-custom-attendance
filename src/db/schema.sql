@@ -406,3 +406,12 @@ CREATE TABLE IF NOT EXISTS spot_checks (
 
 CREATE INDEX IF NOT EXISTS idx_spot_checks_user_date ON spot_checks(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_spot_checks_status ON spot_checks(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS streak_rewards (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  anchor_date TEXT NOT NULL,
+  milestone_days INTEGER NOT NULL,
+  reward_type TEXT NOT NULL DEFAULT 'makeup_coupon',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, anchor_date, milestone_days)
+);

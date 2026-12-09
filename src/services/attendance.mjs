@@ -3,11 +3,12 @@ import { withTransaction, writeAuditLog } from '../db/index.mjs';
 import { assert, assertObject, cleanText } from './errors.mjs';
 import { clockParts, timeToMinutes, validDate, enumerateDates, evaluateLocation } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
-import { evaluateNetworkContext, getVoidedSegmentKeys, computeUserTrustProfile, PASSES_PER_COUPON } from './presence.mjs';
+import { evaluateNetworkContext, getVoidedSegmentKeys, computeUserTrustProfile } from './presence.mjs';
 
 export const EGG_UNIT_RMB = 50;
 export const EGG_FULL_HOURS = 8;
 export const EGG_MIN_HOURS_EXCLUSIVE = 2;
+export const STREAK_REWARD_CYCLE = 5;
 
 export function formatEggCount(val) {
   const n = Math.round((Number(val) || 0) * 100) / 100;
@@ -158,7 +159,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   const monthEggs = Math.round((totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
   const monthRewardRmb = Math.round(totalRewardRaw * 100) / 100;
 
-  // Bonus spirit stones from passed/excused spot checks ("秘境奇遇")
+  // Bonus spirit stones from passed/excused spot checks ("签到彩蛋")
   const bonusMonthRow = db.prepare(`
     SELECT COALESCE(SUM(bonus_eggs), 0) AS total
     FROM spot_checks
@@ -185,8 +186,8 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     nextTargetHours = null;
     minutesToNext = 0;
     hint = todayStats.hours >= EGG_FULL_HOURS
-      ? `今日灵石已聚满（¥${todayStats.rewardRmb || displayUnitRmb}），修炼圆满！`
-      : '本段签退后即可聚满 1 颗完整灵石，别忘了按时签退哦';
+      ? `今日灵石已攒满（¥${todayStats.rewardRmb || displayUnitRmb}），辛苦啦！`
+      : '本段签退后即可攒满 1 颗完整灵石，别忘了按时签退';
   } else if (projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
     stage = 'gathering';
     nextTargetHours = EGG_FULL_HOURS;
@@ -194,7 +195,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     const hRem = Math.floor(minutesToNext / 60);
     const mRem = minutesToNext % 60;
     const remText = hRem > 0 ? `${hRem} 小时${mRem > 0 ? ` ${mRem} 分钟` : ''}` : `${mRem} 分钟`;
-    hint = `再坚持 ${remText}，今日即可聚满 1 颗完整灵石（¥${displayUnitRmb}）`;
+    hint = `再坚持 ${remText}，今日即可攒满 1 颗完整灵石（¥${displayUnitRmb}）`;
   } else if (projectedHours > 0) {
     stage = 'warming';
     nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
@@ -202,23 +203,25 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     const hRem = Math.floor(minutesToNext / 60);
     const mRem = minutesToNext % 60;
     const remText = hRem > 0 ? `${hRem} 小时${mRem > 0 ? ` ${mRem} 分钟` : ''}` : `${mRem} 分钟`;
-    hint = `再专注 ${remText}，即可跨越 2 小时门槛开始凝聚灵石`;
+    hint = `再专注 ${remText}，即可跨越 2 小时门槛开始攒灵石`;
   } else {
     stage = 'idle';
     nextTargetHours = EGG_MIN_HOURS_EXCLUSIVE;
     minutesToNext = 121;
-    hint = `签到即可开始凝聚灵石：超 2 小时按比例折算，满 8 小时得 1 颗（¥${displayUnitRmb}）`;
+    hint = `签到即可开始攒灵石：超 2 小时按比例折算，满 8 小时得 1 颗（¥${displayUnitRmb}）`;
   }
 
-  // Cultivation streak (freezes on rest days, class days, leave days)
+  // Consecutive valid check-in streak (freezes on rest days, class days, leave days)
   const lookbackStart = new Date(`${today}T12:00:00Z`);
-  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 45);
+  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 60);
   const streakFrom = lookbackStart.toISOString().slice(0, 10);
   const streakDates = enumerateDates(streakFrom, today);
   const streakCtx = streakFrom < from ? loadScheduleContext(db, [user.id], streakFrom, today) : ctx;
   const streakRecs = streakFrom < from ? loadRecordsAndCorrections(db, [user.id], streakFrom, today) : { recordsMap, correctionsMap };
   const streakVoided = streakFrom < from ? getVoidedSegmentKeys(db, [user.id], streakFrom, today) : voidedSegs;
   let streakDays = 0;
+  let confirmedStreakDays = 0;
+  let anchorDate = '';
   for (let i = streakDates.length - 1; i >= 0; i--) {
     const d = streakDates[i];
     const sched = resolveUserDaySchedule(user, d, streakCtx);
@@ -226,32 +229,46 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     const st = computeDayEggStats(nodes, { date: d, now, voidedSegs: streakVoided });
     const isFrozen = sched.isRestDay || sched.exempt || nodes.length === 0 || nodes.every(n => ['on_leave', 'in_class'].includes(n.status));
     if (d === today) {
-      if (st.hours > EGG_MIN_HOURS_EXCLUSIVE || projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
+      if (st.hours > EGG_MIN_HOURS_EXCLUSIVE) {
         streakDays++;
+        confirmedStreakDays++;
+        anchorDate = d;
+      } else if (projectedHours > EGG_MIN_HOURS_EXCLUSIVE) {
+        streakDays++;
+        anchorDate = d;
       }
       continue;
     }
     if (isFrozen) continue;
     if (st.hours > EGG_MIN_HOURS_EXCLUSIVE) {
       streakDays++;
+      confirmedStreakDays++;
+      anchorDate = d;
     } else {
       break;
     }
   }
 
-  const realmTitle = streakDays >= 30
-    ? '元婴期'
-    : streakDays >= 14
-      ? '金丹期'
-      : streakDays >= 7
-        ? '筑基期'
-        : streakDays >= 3
-          ? '炼气期'
-          : '引气入体';
+  // Idempotently award 1 makeup coupon for every STREAK_REWARD_CYCLE (5) confirmed consecutive check-in days
+  let justUnlockedCoupon = false;
+  if (anchorDate && confirmedStreakDays >= STREAK_REWARD_CYCLE && !user.exempt_attendance) {
+    const nowIso = now.toISOString();
+    for (let m = STREAK_REWARD_CYCLE; m <= confirmedStreakDays; m += STREAK_REWARD_CYCLE) {
+      const ins = db.prepare(`
+        INSERT OR IGNORE INTO streak_rewards(user_id, anchor_date, milestone_days, reward_type, created_at)
+        VALUES (?, ?, ?, 'makeup_coupon', ?)
+      `).run(user.id, anchorDate, m, nowIso);
+      if (ins.changes > 0) {
+        db.prepare('UPDATE users SET makeup_coupons = makeup_coupons + 1, updated_at = ? WHERE id = ?')
+          .run(nowIso, user.id);
+        justUnlockedCoupon = true;
+      }
+    }
+  }
 
-  const freshUser = db.prepare('SELECT makeup_coupons, spot_pass_streak, focus_status, focus_status_date FROM users WHERE id = ?').get(user.id) || {};
-  const spotPassStreak = Number(freshUser.spot_pass_streak || 0);
-  const passesToNextCoupon = PASSES_PER_COUPON - (spotPassStreak % PASSES_PER_COUPON);
+  const freshUser = db.prepare('SELECT makeup_coupons, focus_status, focus_status_date FROM users WHERE id = ?').get(user.id) || {};
+  const streakDaysToNext = STREAK_REWARD_CYCLE - (streakDays % STREAK_REWARD_CYCLE);
+  const streakProgressInCycle = streakDays % STREAK_REWARD_CYCLE;
   const trust = computeUserTrustProfile(db, user.id, now);
 
   return {
@@ -269,11 +286,12 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     },
     cultivation: {
       streakDays,
-      realmTitle,
+      confirmedStreakDays,
+      streakRewardCycle: STREAK_REWARD_CYCLE,
+      streakProgressInCycle,
+      streakDaysToNext,
+      justUnlockedCoupon,
       makeupCoupons: Number(freshUser.makeup_coupons || 0),
-      spotPassStreak,
-      passesToNextCoupon,
-      passesPerCoupon: PASSES_PER_COUPON,
       focusStatus: freshUser.focus_status_date === today ? (freshUser.focus_status || '') : '',
       trust,
     },
@@ -824,7 +842,7 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
 
     if (useCoupon) {
       const fresh = db.prepare('SELECT makeup_coupons FROM users WHERE id = ?').get(user.id);
-      assert(Number(fresh?.makeup_coupons || 0) >= 1, '当前没有可用的「忘签补救符」（通过 3 次秘境奇遇即可获赠 1 张）', 409);
+      assert(Number(fresh?.makeup_coupons || 0) >= 1, '当前没有可用的「忘签补救卡」（每连续签到满 5 天自动获赠 1 张）', 409);
       db.prepare('UPDATE users SET makeup_coupons = makeup_coupons - 1, updated_at = ? WHERE id = ?').run(ts, user.id);
 
       db.prepare(`
@@ -832,7 +850,7 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
           id, user_id, date, segment_index, kind, original_status, reason_type, reason_detail,
           requested_time, location_id, location_name, workstation_label, status, used_coupon,
           review_note, reviewed_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 1, '使用「忘签补救符」自动核验通过', ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 1, '使用「忘签补救卡」自动核验通过', ?, ?, ?)
       `).run(
         id, user.id, date, segmentIndex, kind, node.status, reasonType, reasonDetail,
         finalTime, node.locationId, node.locationName, node.workstationLabel, ts, ts, ts,
@@ -842,7 +860,7 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
       const scheduledStart = seg?.start || finalTime || '09:00';
       const scheduledEnd = seg?.end || finalTime || '18:00';
       const punchedAt = `${date}T${finalTime}:00+08:00`;
-      const noteText = `忘签补救符自动补签（原：${STATUS_LABELS[node.status] || node.status}；${CORRECTION_REASONS[reasonType] || reasonType}）`;
+      const noteText = `忘签补救卡自动补签（原：${STATUS_LABELS[node.status] || node.status}；${CORRECTION_REASONS[reasonType] || reasonType}）`;
 
       const existing = db.prepare(`
         SELECT id FROM punch_records WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = ?
@@ -875,7 +893,7 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
         action: 'correction.coupon_auto_approve',
         targetType: 'correction_request',
         targetId: id,
-        summary: `${user.name} 使用「忘签补救符」自动补签 ${date} ${kind === 'in' ? '签到' : '签退'}（免审批）`,
+        summary: `${user.name} 使用「忘签补救卡」自动补签 ${date} ${kind === 'in' ? '签到' : '签退'}（免审批）`,
         detail: { userId: user.id, date, segmentIndex, kind, reasonType },
       });
 

@@ -133,7 +133,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           补签与异常申诉（{items.length}）
         </button>
         <button className={`ud-tab ${tab === 'spotChecks' ? 'active' : ''}`} onClick={() => setTab('spotChecks')}>
-          <Radio size={13} style={{ marginRight: 4, verticalAlign: -2 }} />在位抽查 · 秘境奇遇（{spotChecks.length}）
+          <Radio size={13} style={{ marginRight: 4, verticalAlign: -2 }} />在位抽查 · 签到彩蛋（{spotChecks.length}）
         </button>
       </div>
 
@@ -210,7 +210,6 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                         {sc.bonusEggs > 0 && (
                           <div style={{ marginTop: 3, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                             <span className="ud-tag purple">+{sc.bonusEggs} 彩蛋灵石</span>
-                            {sc.couponAwarded && <span className="ud-tag teal">赠补救符</span>}
                           </div>
                         )}
                         {sc.respondedAt && (
@@ -321,7 +320,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                     <StatusTag status={item.status} />
                     {item.usedCoupon && (
                       <div style={{ marginTop: 3 }}>
-                        <span className="ud-tag purple">忘签补救符自核</span>
+                        <span className="ud-tag purple">忘签补救卡自核</span>
                       </div>
                     )}
                     {item.reviewerName && (

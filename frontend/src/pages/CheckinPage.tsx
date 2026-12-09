@@ -56,11 +56,12 @@ interface TodayPayload {
     };
     cultivation?: {
       streakDays: number;
-      realmTitle: string;
+      confirmedStreakDays?: number;
+      streakRewardCycle?: number;
+      streakProgressInCycle?: number;
+      streakDaysToNext?: number;
+      justUnlockedCoupon?: boolean;
       makeupCoupons: number;
-      spotPassStreak: number;
-      passesToNextCoupon: number;
-      passesPerCoupon: number;
       focusStatus: string;
       trust?: {
         tier: 'high' | 'normal' | 'watch';
@@ -276,10 +277,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       }
       const res = await api<{ spotCheck: any }>(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
       const sc = res.spotCheck;
-      if (sc?.couponAwarded) {
-        onToast(`✨ 灵气吸收成功！+${sc.bonusEggs || 0.05} 彩蛋灵石，并解锁 1 张「忘签补救符」！`, 'success');
-      } else if (Number(sc?.bonusEggs || 0) > 0) {
-        onToast(`✨ 灵气吸收成功！获赠 +${sc.bonusEggs} 彩蛋灵石`, 'success');
+      if (Number(sc?.bonusEggs || 0) > 0) {
+        onToast(`✨ 确认在位！顺手领到 +${sc.bonusEggs} 颗彩蛋灵石`, 'success');
       } else {
         onToast('在位确认已提交', 'success');
       }
@@ -329,7 +328,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         useCoupon,
       });
       if (res.correction?.status === 'approved') {
-        onToast('✨ 已使用「忘签补救符」自动补签通过，无需等待审核！', 'success');
+        onToast('已使用「忘签补救卡」自动补签通过，无需等待审核！', 'success');
       } else {
         onToast('补签申诉已提交，等待组长或管理员审核', 'success');
       }
@@ -369,7 +368,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
 
   return (
     <div className="checkin-wrap">
-      {/* Active Mystery Encounter (Spot-Check) Card */}
+      {/* Active Spot-Check Egg Card */}
       {data.pendingSpotChecks && data.pendingSpotChecks.length > 0 && (
         <div className="ud-card" style={{ marginBottom: 12, borderColor: '#b388ff', background: 'linear-gradient(135deg, #f7f3ff 0%, #fff8eb 100%)' }}>
           <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 10 }}>
@@ -378,10 +377,10 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14, color: 'var(--purple-ink)' }}>
                     <Sparkles size={15} />
-                    <span>秘境奇遇 · 天降灵气（{formatShanghaiTime(sc.expiresAt)} 前吸收）</span>
+                    <span>签到彩蛋 · 你没溜吧？（{formatShanghaiTime(sc.expiresAt)} 前确认）</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
-                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''} · 定位确认可得 +0.05 彩蛋灵石，满 3 次赠「忘签补救符」
+                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''} · 在工位点一下确认，顺手领 +0.05 颗彩蛋灵石
                   </div>
                 </div>
                 <button
@@ -391,7 +390,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   disabled={confirmingSpotId === sc.id}
                   onClick={() => handleConfirmSpotCheck(sc.id)}
                 >
-                  <Gem size={13} />{confirmingSpotId === sc.id ? '吸收灵气中…' : '立即吸收灵气'}
+                  <Gem size={13} />{confirmingSpotId === sc.id ? '定位确认中…' : '我在工位！领彩蛋'}
                 </button>
               </div>
             ))}
@@ -399,38 +398,63 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         </div>
       )}
 
-      {/* Compact Feishu Native User & Workstation Header */}
-      <div className="checkin-profile-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-          <div className="lark-avatar lg">
-            {boot.session.avatarUrl ? <img src={boot.session.avatarUrl} alt="" /> : data.user.name.slice(-1)}
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 15 }}>{data.user.name}</strong>
-              {data.user.employeeNo && <span className="ud-tag gray">{data.user.employeeNo}</span>}
-              {data.user.exemptAttendance && <span className="ud-tag purple">免签</span>}
-              {!data.user.exemptAttendance && data.eggSummary?.cultivation && (
-                <span className="ud-tag purple" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                  <Flame size={11} />
-                  {data.eggSummary.cultivation.realmTitle}
-                  {data.eggSummary.cultivation.streakDays > 0 ? ` · 连修${data.eggSummary.cultivation.streakDays}天` : ''}
-                </span>
-              )}
-              {!data.user.exemptAttendance && (data.eggSummary?.cultivation?.makeupCoupons || 0) > 0 && (
-                <span className="ud-tag teal" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                  <Ticket size={11} />补救符 ×{data.eggSummary?.cultivation?.makeupCoupons}
-                </span>
-              )}
+      {/* Compact Feishu Native User & Workstation Header + Continuous Check-in Welfare */}
+      <div className="checkin-profile-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+            <div className="lark-avatar lg">
+              {boot.session.avatarUrl ? <img src={boot.session.avatarUrl} alt="" /> : data.user.name.slice(-1)}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
-              {data.today} 周{weekdayCn} · {primaryWs ? `${primaryWs.locationShortName} ${primaryWs.label}` : '暂未绑定主工位'}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 15 }}>{data.user.name}</strong>
+                {data.user.employeeNo && <span className="ud-tag gray">{data.user.employeeNo}</span>}
+                {data.user.exemptAttendance && <span className="ud-tag purple">免签</span>}
+                {!data.user.exemptAttendance && data.eggSummary?.cultivation && (
+                  <span className="ud-tag amber" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <Flame size={11} />
+                    连续签到 {data.eggSummary.cultivation.streakDays} 天
+                  </span>
+                )}
+                {!data.user.exemptAttendance && (data.eggSummary?.cultivation?.makeupCoupons || 0) > 0 && (
+                  <span className="ud-tag teal" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <Ticket size={11} />忘签补救卡 ×{data.eggSummary?.cultivation?.makeupCoupons}
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
+                {data.today} 周{weekdayCn} · {primaryWs ? `${primaryWs.locationShortName} ${primaryWs.label}` : '暂未绑定主工位'}
+              </div>
             </div>
           </div>
+          <button className="ud-btn ghost sm" onClick={load} title="刷新状态">
+            <RefreshCw size={15} />
+          </button>
         </div>
-        <button className="ud-btn ghost sm" onClick={load} title="刷新状态">
-          <RefreshCw size={15} />
-        </button>
+
+        {/* Continuous Check-in Welfare Strip */}
+        {!data.user.exemptAttendance && data.eggSummary?.cultivation && (() => {
+          const c = data.eggSummary.cultivation;
+          const cycle = c.streakRewardCycle || 5;
+          const prog = c.streakProgressInCycle ?? (c.streakDays % cycle);
+          const toNext = c.streakDaysToNext ?? (cycle - prog);
+          return (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', padding: '7px 10px', borderRadius: 8, background: 'var(--bg-sidebar)', fontSize: 11, color: 'var(--ink-secondary)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Ticket size={13} color="var(--teal-ink)" />
+                <span>
+                  <strong style={{ color: 'var(--ink-primary)' }}>连签福利：</strong>
+                  每连签满 {cycle} 天赠 1 张「忘签补救卡」（免审批补签 · 周末/上课/请假不断档）
+                </span>
+              </div>
+              <span className="tabular" style={{ fontWeight: 600, color: 'var(--teal-ink)', whiteSpace: 'nowrap' }}>
+                {c.justUnlockedCoupon
+                  ? '🎉 刚解锁 1 张补救卡！'
+                  : `进度 ${prog}/${cycle} 天 · 再连签 ${toNext} 天领卡`}
+              </span>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Shift Progress Strip (Feishu Native Attendance Style) */}
@@ -695,7 +719,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                       <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
                         今日已锁定 <strong className="tabular" style={{ color: 'var(--ink-primary)' }}>{td.hours}h</strong>
                         {td.ongoingHours > 0 && (
-                          <span style={{ color: 'var(--lark-blue)' }}>（修炼中 +{td.ongoingHours}h）</span>
+                          <span style={{ color: 'var(--lark-blue)' }}>（进行中 +{td.ongoingHours}h）</span>
                         )}
                       </span>
                       <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: td.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>
@@ -720,12 +744,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               <span className="ud-tag green">满8h(1颗) ×{data.eggSummary.month.fullDays}</span>
               <span className="ud-tag purple">比例折算(&gt;2h) ×{data.eggSummary.month.partialDays}</span>
               {(data.eggSummary.month.bonusEggs || 0) > 0 && (
-                <span className="ud-tag amber">奇遇彩蛋 +{data.eggSummary.month.bonusEggs}颗</span>
-              )}
-              {data.eggSummary.cultivation && (
-                <span className="ud-tag teal">
-                  再过 {data.eggSummary.cultivation.passesToNextCoupon} 次奇遇赠补救符
-                </span>
+                <span className="ud-tag amber">签到彩蛋 +{data.eggSummary.month.bonusEggs}颗</span>
               )}
               <span style={{ marginLeft: 'auto', color: 'var(--ink-secondary)' }} className="tabular">
                 本月共 {data.eggSummary.month.totalHours}h
@@ -744,9 +763,9 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 <Users size={15} color="var(--lark-blue)" />
                 <span>
                   {data.companionStats.onlineCount > 0 ? (
-                    <>当前 <strong>{data.companionStats.locationShortName}</strong> 有 <strong className="tabular" style={{ color: 'var(--lark-blue)' }}>{data.companionStats.onlineCount}</strong> 位同门正在工位修炼</>
+                    <>当前 <strong>{data.companionStats.locationShortName}</strong> 有 <strong className="tabular" style={{ color: 'var(--lark-blue)' }}>{data.companionStats.onlineCount}</strong> 位同学正在工位干活</>
                   ) : (
-                    <>当前 <strong>{data.companionStats.locationShortName}</strong> 静悄悄的，抢先开启今日修炼吧</>
+                    <>当前 <strong>{data.companionStats.locationShortName}</strong> 静悄悄的，来抢个头香吧</>
                   )}
                 </span>
               </div>
@@ -833,7 +852,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           <>
             <button type="button" className="ud-btn" onClick={() => setAppealNode(null)}>取消</button>
             <button type="submit" form="appeal-form" className="ud-btn primary" disabled={submittingAppeal}>
-              {submittingAppeal ? '提交中…' : useCoupon ? '使用补救符立即通过' : '提交审核'}
+              {submittingAppeal ? '提交中…' : useCoupon ? '使用补救卡立即通过' : '提交审核'}
             </button>
           </>
         }
@@ -850,7 +869,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 />
                 <div>
                   <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--purple-ink)' }}>
-                    使用 1 张「忘签补救符」（当前剩余 {data.eggSummary?.cultivation?.makeupCoupons} 张）
+                    使用 1 张「忘签补救卡」（当前剩余 {data.eggSummary?.cultivation?.makeupCoupons} 张）
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 }}>
                     立即自动核验通过并恢复该节点工时，免等待审核、零打扰老师（记录同步留档）。

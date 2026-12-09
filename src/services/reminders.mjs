@@ -166,7 +166,7 @@ export function buildPersonalCheckinCard(config, { node, dayNodes, date, key, te
     if (isRescue) {
       lines.push('本时段你已签到，快点一下签退锁定这段灵石时长，别白干啦！');
     } else if (isLowNoiseIn) {
-      lines.push('已过本时段起始时间 5 分钟，若已在工位请顺手点一下开始凝聚灵石。');
+      lines.push('已过本时段起始时间 5 分钟，若已在工位请顺手点一下开始攒灵石。');
     }
     if (isDone) {
       const t = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(node.record.punchedAt));

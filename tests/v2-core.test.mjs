@@ -9,7 +9,7 @@ import {
 import {
   submitPunch, createCorrectionRequest, reviewCorrectionRequest,
   adminDirectCorrect, buildAttendanceReport, formatReportCsv,
-  computeDayEggStats, effectiveHoursToEggStats,
+  computeDayEggStats, effectiveHoursToEggStats, buildUserEggSummary,
 } from '../src/services/attendance.mjs';
 import { applyDirectorySync } from '../src/services/feishu-api.mjs';
 import { createReminderService } from '../src/services/reminders.mjs';
@@ -436,84 +436,96 @@ test('零硬件网络环境异常判定与在位抽查作废链路', async () =>
   assert.equal(reviewed.bonusEggs, 0);
 });
 
-test('秘境奇遇奖励、忘签补救符免审批自核、信用自适应权重与防白干签退提醒', async () => {
+test('连续签到满5天自动发忘签补救卡（幂等）、签到彩蛋奖励、信用自适应权重与防白干提醒', async () => {
   const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
   const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
   const loc = db.prepare('SELECT * FROM locations WHERE id = ?').get('loc-imu-cs');
   const config = { mode: 'feishu', baseUrl: 'https://14.103.72.107:8443', appId: 'cli_test', remindersEnabled: true, adminOpenIds: [] };
 
-  // 1. Pass 3 spot checks -> earn +0.05 bonus each and unlock 1 makeup coupon on the 3rd pass
-  for (let i = 0; i < 3; i++) {
-    const d = `2026-12-0${i + 1}`;
-    const sc = await triggerSpotCheck(db, {
-      config: { mode: 'demo', baseUrl: config.baseUrl },
-      sendCard: null,
-      actor,
-      user: stu,
-      date: d,
-      segmentIndex: 0,
-      segment: { locationId: loc.id, locationName: loc.name, workstationLabel: 'IMU-A1' },
-      windowMin: 15,
-      triggerMode: 'auto',
-      now: new Date(`${d}T10:00:00+08:00`),
-    });
-    const res = await confirmSpotCheck(db, {
-      config: { mode: 'demo', baseUrl: config.baseUrl },
-      updateCard: null,
-      userId: stu.id,
-      spotCheckId: sc.id,
-      locationPayload: {
-        latitude: loc.latitude,
-        longitude: loc.longitude,
-        accuracy: 10,
-        coordinateSystem: 'gcj02',
-        locatedAt: `${d}T10:02:00+08:00`,
-      },
-      clientIp: '202.207.12.88',
-      networkType: 'wifi',
-      now: new Date(`${d}T10:02:00+08:00`),
-    });
-    assert.equal(res.bonusEggs, 0.05);
-    assert.equal(res.couponAwarded, i === 2);
-  }
-  const afterCoupons = db.prepare('SELECT makeup_coupons, spot_pass_streak FROM users WHERE id = ?').get(stu.id);
-  assert.equal(afterCoupons.makeup_coupons, 1);
-  assert.equal(afterCoupons.spot_pass_streak, 3);
-
-  // 2. Spend 1 makeup coupon -> auto-approves correction & restores punch without admin review
-  const corr = createCorrectionRequest(db, stu, {
-    date: '2026-12-08',
-    segmentIndex: 0,
-    kind: 'in',
-    reasonType: 'forgot',
-    reasonDetail: '忘记点了，用补救符恢复',
-    requestedTime: '08:58',
-    useCoupon: true,
-  }, new Date('2026-12-09T10:00:00+08:00'));
-  assert.equal(corr.status, 'approved');
-  assert.equal(corr.used_coupon, 1);
-  assert.equal(db.prepare('SELECT makeup_coupons FROM users WHERE id = ?').get(stu.id).makeup_coupons, 0);
-
-  // 3. Adaptive trust profile: 5 clean days -> high trust (0.35x); network anomaly -> watch (1.8x)
-  for (let d = 1; d <= 5; d++) {
-    const dateStr = `2026-12-0${d}`;
+  // 1. Seed 5 consecutive weekdays (Mon Dec 7 - Fri Dec 11? Use Mon Nov 30 - Fri Dec 4, 2026 -> 5 consecutive valid >2h days)
+  const fiveDays = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'];
+  for (const d of fiveDays) {
     db.prepare(`
       INSERT OR REPLACE INTO punch_records(
         id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
         punched_at, status, location_id, location_name, workstation_label, source, network_anomaly, created_at
       ) VALUES (?, ?, ?, ?, 0, 'in', '09:00', '12:00', ?, 'normal', ?, ?, 'IMU-A1', 'demo', 0, ?)
-    `).run(`p-clean-${d}`, stu.id, stu.group_id || '', dateStr, `${dateStr}T08:55:00+08:00`, loc.id, loc.name, `${dateStr}T08:55:00+08:00`);
+    `).run(`p-s-in-${d}`, stu.id, stu.group_id || '', d, `${d}T08:55:00+08:00`, loc.id, loc.name, `${d}T08:55:00+08:00`);
+    db.prepare(`
+      INSERT OR REPLACE INTO punch_records(
+        id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
+        punched_at, status, location_id, location_name, workstation_label, source, network_anomaly, created_at
+      ) VALUES (?, ?, ?, ?, 0, 'out', '09:00', '12:00', ?, 'normal', ?, ?, 'IMU-A1', 'demo', 0, ?)
+    `).run(`p-s-out-${d}`, stu.id, stu.group_id || '', d, `${d}T12:05:00+08:00`, loc.id, loc.name, `${d}T12:05:00+08:00`);
   }
-  const highTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-10T10:00:00+08:00'));
+
+  // First evaluation on Fri Dec 4 evening -> 5 consecutive days -> unlocks 1 makeup coupon
+  const sum1 = buildUserEggSummary(db, stu, new Date('2026-12-04T19:00:00+08:00'));
+  assert.equal(sum1.cultivation.streakDays, 5);
+  assert.equal(sum1.cultivation.makeupCoupons, 1);
+  assert.equal(sum1.cultivation.justUnlockedCoupon, true);
+
+  // Second evaluation on the same streak must be idempotent (still 1 coupon, not 2!)
+  const sum2 = buildUserEggSummary(db, stu, new Date('2026-12-04T19:05:00+08:00'));
+  assert.equal(sum2.cultivation.makeupCoupons, 1);
+  assert.equal(sum2.cultivation.justUnlockedCoupon, false);
+
+  // 2. Spend 1 makeup coupon -> auto-approves correction & restores punch without admin review
+  const corr = createCorrectionRequest(db, stu, {
+    date: '2026-12-07',
+    segmentIndex: 0,
+    kind: 'in',
+    reasonType: 'forgot',
+    reasonDetail: '忘记点了，用补救卡恢复',
+    requestedTime: '08:58',
+    useCoupon: true,
+  }, new Date('2026-12-08T10:00:00+08:00'));
+  assert.equal(corr.status, 'approved');
+  assert.equal(corr.used_coupon, 1);
+  assert.equal(db.prepare('SELECT makeup_coupons FROM users WHERE id = ?').get(stu.id).makeup_coupons, 0);
+
+  // 3. Spot check ("签到彩蛋 · 你没溜吧？") grants +0.05 bonus eggs cleanly
+  const sc = await triggerSpotCheck(db, {
+    config: { mode: 'demo', baseUrl: config.baseUrl },
+    sendCard: null,
+    actor,
+    user: stu,
+    date: '2026-12-04',
+    segmentIndex: 0,
+    segment: { locationId: loc.id, locationName: loc.name, workstationLabel: 'IMU-A1' },
+    windowMin: 15,
+    triggerMode: 'auto',
+    now: new Date('2026-12-04T10:00:00+08:00'),
+  });
+  const scDone = await confirmSpotCheck(db, {
+    config: { mode: 'demo', baseUrl: config.baseUrl },
+    updateCard: null,
+    userId: stu.id,
+    spotCheckId: sc.id,
+    locationPayload: {
+      latitude: loc.latitude,
+      longitude: loc.longitude,
+      accuracy: 10,
+      coordinateSystem: 'gcj02',
+      locatedAt: '2026-12-04T10:02:00+08:00',
+    },
+    clientIp: '202.207.12.88',
+    networkType: 'wifi',
+    now: new Date('2026-12-04T10:02:00+08:00'),
+  });
+  assert.equal(scDone.bonusEggs, 0.05);
+
+  // 4. Adaptive trust profile: 5 clean days -> high trust (0.35x); network anomaly -> watch (1.8x)
+  const highTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-04T19:00:00+08:00'));
   assert.equal(highTrust.tier, 'high');
   assert.equal(highTrust.multiplier, 0.35);
 
-  db.prepare("UPDATE punch_records SET network_anomaly = 1 WHERE id = 'p-clean-5'").run();
-  const watchTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-10T10:00:00+08:00'));
+  db.prepare("UPDATE punch_records SET network_anomaly = 1 WHERE id = 'p-s-in-2026-12-04'").run();
+  const watchTrust = computeUserTrustProfile(db, stu.id, new Date('2026-12-04T19:00:00+08:00'));
   assert.equal(watchTrust.tier, 'watch');
   assert.equal(watchTrust.multiplier, 1.8);
 
-  // 4. Low-noise sign-out rescue fires at +15m ONLY when signed in without signing out
+  // 5. Low-noise sign-out rescue fires at +15m ONLY when signed in without signing out
   db.prepare(`
     INSERT OR REPLACE INTO punch_records(
       id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,

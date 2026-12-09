@@ -229,19 +229,30 @@ export function App() {
     );
   }
 
-  const visibleNav = NAV_ITEMS.filter(item => item.roles.includes(boot.session.role));
+  const hasManagedLocations = (boot.session.managedLocationIds?.length || 0) > 0;
+  const visibleNav = NAV_ITEMS.filter(item => {
+    if (item.key === 'locations') return boot.session.role === 'org_admin' || hasManagedLocations;
+    if (item.key === 'workstations') return boot.session.role !== 'user' || hasManagedLocations;
+    return item.roles.includes(boot.session.role);
+  });
   const currentNav = visibleNav.find(n => n.key === view) || visibleNav[0];
   const activeView = currentNav.key;
-  const isManager = boot.session.role !== 'user';
+  const isManager = boot.session.role !== 'user' || hasManagedLocations;
 
   // Mobile bottom tabs: ordinary members get 4 focused tabs; managers get Dashboard/Checkin/Workstations/Reports + More
-  const mobilePrimaryKeys: ViewKey[] = isManager
+  const mobilePrimaryKeys: ViewKey[] = boot.session.role !== 'user'
     ? ['dashboard', 'checkin', 'workstations', 'reports']
-    : ['checkin', 'courses', 'reports', 'requests'];
+    : hasManagedLocations
+      ? ['checkin', 'workstations', 'locations', 'reports']
+      : ['checkin', 'courses', 'reports', 'requests'];
   const mobilePrimary = mobilePrimaryKeys.map(k => visibleNav.find(n => n.key === k)).filter(Boolean) as NavMeta[];
   const mobileMore = visibleNav.filter(n => !mobilePrimaryKeys.includes(n.key));
 
-  const roleText = boot.session.role === 'org_admin' ? '组织管理员' : boot.session.role === 'group_admin' ? '分组负责人' : '普通成员';
+  const roleText = boot.session.role === 'org_admin'
+    ? '组织管理员'
+    : boot.session.role === 'group_admin'
+      ? (hasManagedLocations ? '分组负责人 · 基地管理员' : '分组负责人')
+      : (hasManagedLocations ? '基地管理员' : '普通成员');
 
   return (
     <div className="lark-shell">
@@ -300,7 +311,7 @@ export function App() {
             </select>
           )}
 
-          {boot.session.actualRole === 'org_admin' && boot.previewGroups.length > 0 && (
+          {boot.session.actualRole === 'org_admin' && (boot.previewGroups.length > 0 || (boot.previewLocations?.length || 0) > 0) && (
             <select
               className="ud-select"
               style={{ fontSize: 12, minHeight: 30 }}
@@ -311,6 +322,7 @@ export function App() {
               <option value="">视角：组织管理员</option>
               <option value="user">预览：普通成员</option>
               {boot.previewGroups.map(g => <option key={g.id} value={`group:${g.id}`}>预览：组长 · {g.name}</option>)}
+              {(boot.previewLocations || []).map(l => <option key={l.id} value={`loc:${l.id}`}>预览：基地管理员 · {l.shortName || l.name}</option>)}
             </select>
           )}
 

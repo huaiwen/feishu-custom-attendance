@@ -74,7 +74,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
       const q = new URLSearchParams({ locationId: location.id, date: boot.today, period: 'am' });
       const [bRes, uRes] = await Promise.all([
         api(`/api/workstations/board?${q}`),
-        api<{ users: UserProfile[] }>('/api/users'),
+        api<{ users: UserProfile[] }>('/api/users?scope=assignable'),
       ]);
       setBoard(bRes);
       setUsers(uRes.users);

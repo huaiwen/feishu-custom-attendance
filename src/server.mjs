@@ -6,7 +6,10 @@ import { loadConfig, PROJECT_ROOT, TIMEZONE } from './config.mjs';
 import { openDatabase, withTransaction, getMeta, writeAuditLog, IMU_CLASS_SLOTS } from './db/index.mjs';
 import { AppError, assert, assertObject, cleanText, cleanNumber, cleanBoolean } from './services/errors.mjs';
 import { clockParts, validDate, addDays } from './services/geo.mjs';
-import { resolveSession, isOrgAdmin, isManager, managesGroup, requireAuth, requireOrgAdmin, requireManager, requireManagesGroup } from './services/access.mjs';
+import {
+  resolveSession, isOrgAdmin, isManager, isLocationAdmin, managesGroup, managesLocation,
+  requireAuth, requireOrgAdmin, requireManager, requireLocationAdmin, requireManagesGroup, requireManagesLocation,
+} from './services/access.mjs';
 import {
   listWorkstations, saveWorkstation, batchCreateWorkstations, deleteWorkstation,
   setUserWorkstations, getUserWorkstations, getUserCourses, saveUserCourses,
@@ -75,11 +78,14 @@ async function readJsonBody(req) {
   }
 }
 
-function getVisibleUsers(db, session, { includeInactive = false, groupId = '', researchGroup = '', advisorId = '', memberType = '', search = '' } = {}) {
+function getVisibleUsers(db, session, { includeInactive = false, includeSelf = true, groupId = '', researchGroup = '', advisorId = '', memberType = '', search = '' } = {}) {
   const all = db.prepare(`SELECT * FROM users ${includeInactive ? '' : 'WHERE active = 1'} ORDER BY role DESC, name COLLATE NOCASE ASC`).all();
   return all.filter(u => {
     if (session.role === 'user' && u.id !== session.userId) return false;
-    if (session.role === 'group_admin' && u.id !== session.userId && !managesGroup(session, u.group_id)) return false;
+    if (session.role === 'group_admin') {
+      const isSelfAllowed = includeSelf && u.id === session.userId;
+      if (!isSelfAllowed && !managesGroup(session, u.group_id)) return false;
+    }
     if (groupId === '__unassigned__') {
       if (u.group_id) return false;
     } else if (groupId && u.group_id !== groupId) {
@@ -101,6 +107,11 @@ function enrichUser(db, u, groupsMap, usersMap, adminOpenIds) {
   const workstations = getUserWorkstations(db, u.id);
   const coursesCount = db.prepare('SELECT COUNT(*) AS c FROM user_courses WHERE user_id = ?').get(u.id).c;
   const managedGroups = db.prepare('SELECT group_id FROM group_admins WHERE user_id = ?').all(u.id).map(r => r.group_id);
+  const managedLocations = db.prepare(`
+    SELECT la.location_id FROM location_admins la
+    JOIN locations l ON l.id = la.location_id AND l.archived = 0
+    WHERE la.user_id = ?
+  `).all(u.id).map(r => r.location_id);
   const isBootstrapAdmin = Boolean(u.open_id && adminOpenIds.includes(u.open_id));
   const effectiveRole = isBootstrapAdmin || u.role === 'org_admin'
     ? 'org_admin'
@@ -127,6 +138,7 @@ function enrichUser(db, u, groupsMap, usersMap, adminOpenIds) {
     groupName: u.group_id ? (groupsMap.get(u.group_id)?.name || '') : '',
     role: effectiveRole,
     managedGroupIds: managedGroups,
+    managedLocationIds: managedLocations,
     isBootstrapAdmin,
     exemptAttendance: Boolean(u.exempt_attendance),
     exemptReason: u.exempt_reason,
@@ -347,6 +359,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (url.pathname === '/api/me' && req.method === 'GET') {
         requireAuth(session);
         const groups = db.prepare('SELECT id, name FROM attendance_groups ORDER BY created_at ASC').all();
+        const previewLocs = db.prepare('SELECT id, name, short_name AS shortName FROM locations WHERE archived = 0 ORDER BY created_at ASC').all();
         const demoUsers = config.mode === 'demo'
           ? db.prepare('SELECT id, open_id AS openId, name, role, member_type AS memberType FROM users WHERE active = 1 ORDER BY role DESC, name ASC').all()
           : undefined;
@@ -360,6 +373,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           memberTypeLabels: MEMBER_TYPE_LABELS,
           correctionReasons: CORRECTION_REASONS,
           previewGroups: session.actualRole === 'org_admin' ? groups : [],
+          previewLocations: session.actualRole === 'org_admin' ? previewLocs : [],
           ...(demoUsers ? { demoUsers } : {}),
           integration: {
             feishuConfigured: config.mode === 'feishu',
@@ -376,7 +390,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (url.pathname === '/api/dashboard' && req.method === 'GET') {
         requireManager(session);
         const groupId = url.searchParams.get('groupId') || '';
-        const visibleUsers = getVisibleUsers(db, session, { groupId });
+        const visibleUsers = getVisibleUsers(db, session, { groupId, includeSelf: false });
         const nowDate = new Date(nowMs);
         const today = clockParts(nowDate).date;
         const period = url.searchParams.get('period') || (clockParts(nowDate).minutes < 13 * 60 ? 'am' : 'pm');
@@ -391,7 +405,23 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       // ============ Users & Feishu Directory ============
       if (url.pathname === '/api/users' && req.method === 'GET') {
         requireAuth(session);
+        if (url.searchParams.get('scope') === 'assignable' && isLocationAdmin(session)) {
+          const allActive = db.prepare('SELECT id, name, employee_no, department_path, research_group, member_type, group_id FROM users WHERE active = 1 ORDER BY name COLLATE NOCASE ASC').all();
+          return json(200, {
+            users: allActive.map(u => ({
+              id: u.id,
+              name: u.name,
+              employeeNo: u.employee_no,
+              departmentPath: u.department_path,
+              researchGroup: u.research_group,
+              memberType: u.member_type,
+              groupId: u.group_id,
+            })),
+            teachers: [],
+          });
+        }
         const users = getVisibleUsers(db, session, {
+          includeSelf: false,
           groupId: url.searchParams.get('groupId') || '',
           researchGroup: url.searchParams.get('researchGroup') || '',
           advisorId: url.searchParams.get('advisorId') || '',
@@ -490,6 +520,14 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
               }
             } else if (role !== 'group_admin') {
               db.prepare('DELETE FROM group_admins WHERE user_id = ?').run(targetId);
+            }
+            if (Array.isArray(body.managedLocationIds)) {
+              const uniqueLids = [...new Set(body.managedLocationIds.filter(Boolean))];
+              db.prepare('DELETE FROM location_admins WHERE user_id = ?').run(targetId);
+              for (const lid of uniqueLids) {
+                assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(lid)), '负责基地不存在');
+                db.prepare('INSERT INTO location_admins(location_id, user_id) VALUES (?, ?)').run(lid, targetId);
+              }
             }
           }
 
@@ -606,13 +644,11 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       if (url.pathname === '/api/users/import' && req.method === 'POST') {
-        requireManager(session);
+        requireOrgAdmin(session);
         const body = await readJsonBody(req);
         const targetGroupId = body.groupId ? String(body.groupId).trim() : null;
         if (targetGroupId) {
-          requireManagesGroup(db, session, targetGroupId);
-        } else {
-          requireOrgAdmin(session);
+          assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(targetGroupId)), '请选择有效的管理分组', 400);
         }
         assert(Array.isArray(body.openIds) && body.openIds.length >= 1 && body.openIds.length <= 500, '请选择 1 至 500 位成员');
         const dir = await fetchDirectory();
@@ -665,36 +701,54 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const wsCounts = new Map(
           db.prepare('SELECT location_id, COUNT(*) AS c FROM workstations WHERE active = 1 GROUP BY location_id').all().map(r => [r.location_id, r.c]),
         );
+        const locAdmins = db.prepare(`
+          SELECT la.location_id, u.id, u.name
+          FROM location_admins la
+          JOIN users u ON u.id = la.user_id
+          WHERE u.active = 1
+          ORDER BY u.name COLLATE NOCASE ASC
+        `).all();
         return json(200, {
-          locations: locs.map(l => ({
-            id: l.id,
-            name: l.name,
-            shortName: l.short_name || l.name,
-            seatPrefix: l.seat_prefix || '',
-            address: l.address,
-            latitude: l.latitude,
-            longitude: l.longitude,
-            radius: l.radius,
-            coordinateSystem: l.coordinate_system,
-            indoorTolerant: Boolean(l.indoor_tolerant),
-            color: l.color,
-            layout: parseLayoutJson(l.layout_json),
-            workstationCount: wsCounts.get(l.id) || 0,
-          })),
+          locations: locs.map(l => {
+            const admins = locAdmins.filter(a => a.location_id === l.id).map(a => ({ id: a.id, name: a.name }));
+            return {
+              id: l.id,
+              name: l.name,
+              shortName: l.short_name || l.name,
+              seatPrefix: l.seat_prefix || '',
+              address: l.address,
+              latitude: l.latitude,
+              longitude: l.longitude,
+              radius: l.radius,
+              coordinateSystem: l.coordinate_system,
+              indoorTolerant: Boolean(l.indoor_tolerant),
+              color: l.color,
+              layout: parseLayoutJson(l.layout_json),
+              workstationCount: wsCounts.get(l.id) || 0,
+              admins,
+              adminIds: admins.map(a => a.id),
+              canManage: managesLocation(session, l.id),
+            };
+          }),
         });
       }
 
       const locLayoutMatch = url.pathname.match(/^\/api\/locations\/([^/]+)\/layout$/);
       if (locLayoutMatch && req.method === 'PUT') {
-        requireManager(session);
         const locId = decodeURIComponent(locLayoutMatch[1]);
+        requireManagesLocation(db, session, locId);
         const layout = saveLocationLayout(db, session, locId, await readJsonBody(req));
         return json(200, { layout });
       }
 
       const locMatch = url.pathname.match(/^\/api\/locations(?:\/([^/]+))?$/);
       if (locMatch && ((req.method === 'POST' && !locMatch[1]) || (req.method === 'PATCH' && locMatch[1]))) {
-        requireOrgAdmin(session);
+        const id = locMatch[1] ? decodeURIComponent(locMatch[1]) : randomUUID();
+        if (req.method === 'POST') {
+          requireOrgAdmin(session);
+        } else {
+          requireManagesLocation(db, session, id);
+        }
         const body = await readJsonBody(req);
         const name = cleanText(body.name, '地点名称', 80, true);
         const shortName = cleanText(body.shortName, '地点简称', 30) || name.slice(0, 12);
@@ -707,30 +761,39 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const indoorTolerant = cleanBoolean(body.indoorTolerant, '室内GPS宽容', true);
         const color = /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color.toLowerCase() : '#3370ff';
         const nowIso = new Date(nowMs).toISOString();
-        const id = locMatch[1] ? decodeURIComponent(locMatch[1]) : randomUUID();
 
-        if (req.method === 'PATCH') {
-          assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(id)), '工作基地不存在', 404);
-          db.prepare(`
-            UPDATE locations SET name = ?, short_name = ?, seat_prefix = ?, address = ?, latitude = ?, longitude = ?, radius = ?,
-              coordinate_system = ?, indoor_tolerant = ?, color = ?, updated_at = ?
-            WHERE id = ?
-          `).run(name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nowIso, id);
-        } else {
-          db.prepare(`
-            INSERT INTO locations(id, name, short_name, seat_prefix, address, latitude, longitude, radius, coordinate_system, indoor_tolerant, color, layout_json, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?)
-          `).run(id, name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nowIso, nowIso);
-        }
-        writeAuditLog(db, {
-          actorId: session.userId,
-          actorName: session.name,
-          action: req.method === 'PATCH' ? 'location.update' : 'location.create',
-          targetType: 'location',
-          targetId: id,
-          summary: `${req.method === 'PATCH' ? '编辑' : '新增'}工作基地：${name}（前缀 ${seatPrefix || '无'}，半径 ${radius}m）`,
+        return withTransaction(db, () => {
+          if (req.method === 'PATCH') {
+            assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(id)), '工作基地不存在', 404);
+            db.prepare(`
+              UPDATE locations SET name = ?, short_name = ?, seat_prefix = ?, address = ?, latitude = ?, longitude = ?, radius = ?,
+                coordinate_system = ?, indoor_tolerant = ?, color = ?, updated_at = ?
+              WHERE id = ?
+            `).run(name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nowIso, id);
+          } else {
+            db.prepare(`
+              INSERT INTO locations(id, name, short_name, seat_prefix, address, latitude, longitude, radius, coordinate_system, indoor_tolerant, color, layout_json, archived, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?)
+            `).run(id, name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nowIso, nowIso);
+          }
+          if (isOrgAdmin(session) && Array.isArray(body.adminIds)) {
+            const uniqueAdmins = [...new Set(body.adminIds.filter(Boolean))];
+            db.prepare('DELETE FROM location_admins WHERE location_id = ?').run(id);
+            for (const uid of uniqueAdmins) {
+              assert(Boolean(db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(uid)), '包含无效的基地管理员');
+              db.prepare('INSERT INTO location_admins(location_id, user_id) VALUES (?, ?)').run(id, uid);
+            }
+          }
+          writeAuditLog(db, {
+            actorId: session.userId,
+            actorName: session.name,
+            action: req.method === 'PATCH' ? 'location.update' : 'location.create',
+            targetType: 'location',
+            targetId: id,
+            summary: `${req.method === 'PATCH' ? '编辑' : '新增'}工作基地：${name}（前缀 ${seatPrefix || '无'}，半径 ${radius}m）`,
+          });
+          return json(200, { id });
         });
-        return json(200, { id });
       }
 
       if (locMatch?.[1] && req.method === 'DELETE') {
@@ -745,13 +808,13 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       if (url.pathname === '/api/maps/config' && req.method === 'GET') {
-        requireOrgAdmin(session);
+        requireLocationAdmin(session);
         assert(Boolean(config.amapKey && config.amapSecurityCode), '高德地图尚未配置', 503);
         return json(200, { key: config.amapKey });
       }
 
       if (url.pathname.startsWith('/_AMapService/')) {
-        requireOrgAdmin(session);
+        requireLocationAdmin(session);
         assert(req.method === 'GET', '地图服务仅支持读取', 405);
         assert(Boolean(config.amapKey && config.amapSecurityCode), '高德地图尚未配置', 503);
         const subPath = url.pathname.slice('/_AMapService'.length);
@@ -772,18 +835,21 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
       // ============ Workstations & Live Shared-Desk Board ============
       if (url.pathname === '/api/workstations' && req.method === 'GET') {
-        requireManager(session);
+        requireAuth(session);
+        assert(isManager(session) || isLocationAdmin(session), '无权查看工位信息', 403);
         const locationId = url.searchParams.get('locationId') || '';
         return json(200, { workstations: listWorkstations(db, { locationId }) });
       }
 
       if (url.pathname === '/api/workstations/batch' && req.method === 'POST') {
-        requireManager(session);
-        return json(200, batchCreateWorkstations(db, session, await readJsonBody(req)));
+        const body = await readJsonBody(req);
+        requireManagesLocation(db, session, body.locationId);
+        return json(200, batchCreateWorkstations(db, session, body));
       }
 
       if (url.pathname === '/api/workstations/board' && req.method === 'GET') {
-        requireManager(session);
+        requireAuth(session);
+        assert(isManager(session) || isLocationAdmin(session), '无权查看工位看板', 403);
         const locationId = url.searchParams.get('locationId') || '';
         const date = url.searchParams.get('date') || clockParts(new Date(nowMs)).date;
         const period = url.searchParams.get('period') || (clockParts(new Date(nowMs)).minutes < 13 * 60 ? 'am' : 'pm');
@@ -791,7 +857,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       }
 
       if (url.pathname === '/api/workstations/bookings' && req.method === 'POST') {
-        requireManager(session);
+        requireAuth(session);
+        assert(isManager(session) || isLocationAdmin(session), '无权操作工位认领', 403);
         const body = await readJsonBody(req);
         const targetUserId = body.userId || session.userId;
         assert(Boolean(targetUserId), '当前账号未绑定员工档案', 400);
@@ -800,20 +867,34 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
       const bookingDelMatch = url.pathname.match(/^\/api\/workstations\/bookings\/([^/]+)$/);
       if (bookingDelMatch && req.method === 'DELETE') {
-        requireManager(session);
+        requireAuth(session);
+        assert(isManager(session) || isLocationAdmin(session), '无权操作工位认领', 403);
         return json(200, cancelWorkstationBooking(db, session, decodeURIComponent(bookingDelMatch[1]), true));
       }
 
       const wsMatch = url.pathname.match(/^\/api\/workstations(?:\/([^/]+))?$/);
       if (wsMatch && ((req.method === 'POST' && !wsMatch[1]) || (req.method === 'PATCH' && wsMatch[1]))) {
-        requireManager(session);
         const id = wsMatch[1] ? decodeURIComponent(wsMatch[1]) : null;
-        return json(200, { workstation: saveWorkstation(db, session, id, await readJsonBody(req)) });
+        const body = await readJsonBody(req);
+        if (id) {
+          const existing = db.prepare('SELECT location_id FROM workstations WHERE id = ?').get(id);
+          assert(Boolean(existing), '工位不存在', 404);
+          requireManagesLocation(db, session, existing.location_id);
+          if (body.locationId && body.locationId !== existing.location_id) {
+            requireManagesLocation(db, session, body.locationId);
+          }
+        } else {
+          requireManagesLocation(db, session, body.locationId);
+        }
+        return json(200, { workstation: saveWorkstation(db, session, id, body) });
       }
 
       if (wsMatch?.[1] && req.method === 'DELETE') {
-        requireManager(session);
-        return json(200, deleteWorkstation(db, session, decodeURIComponent(wsMatch[1])));
+        const id = decodeURIComponent(wsMatch[1]);
+        const existing = db.prepare('SELECT location_id FROM workstations WHERE id = ?').get(id);
+        assert(Boolean(existing), '工位不存在', 404);
+        requireManagesLocation(db, session, existing.location_id);
+        return json(200, deleteWorkstation(db, session, id));
       }
 
       // ============ Attendance Groups ============
@@ -822,7 +903,9 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const allGroups = db.prepare('SELECT * FROM attendance_groups ORDER BY created_at ASC').all();
         const visibleGroups = isOrgAdmin(session)
           ? allGroups
-          : allGroups.filter(g => session.managedGroupIds.includes(g.id) || g.id === session.groupId);
+          : session.role === 'group_admin'
+            ? allGroups.filter(g => session.managedGroupIds.includes(g.id))
+            : allGroups.filter(g => g.id === session.groupId);
         const admins = db.prepare(`
           SELECT ga.group_id, u.id, u.name FROM group_admins ga JOIN users u ON u.id = ga.user_id WHERE u.active = 1
         `).all();
@@ -1038,6 +1121,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const from = url.searchParams.get('from') || today;
         const to = url.searchParams.get('to') || addDays(from, 6);
         const users = getVisibleUsers(db, session, {
+          includeSelf: false,
           groupId: url.searchParams.get('groupId') || '',
           search: url.searchParams.get('search') || '',
         });
@@ -1237,6 +1321,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const from = url.searchParams.get('from') || `${today.slice(0, 7)}-01`;
         const to = url.searchParams.get('to') || today;
         const visibleUsers = getVisibleUsers(db, session, {
+          includeSelf: false,
           groupId: url.searchParams.get('groupId') || '',
           researchGroup: url.searchParams.get('researchGroup') || '',
           advisorId: url.searchParams.get('advisorId') || '',

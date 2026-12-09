@@ -165,6 +165,32 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     });
     assert.equal(singleWsRes.status, 200);
     assert.equal(singleWsRes.data.workstation.assignees.length, targetIds.length);
+
+    // 10. Location admin & group admin scope boundaries
+    const locAdminMe = await req('/api/me', {
+      headers: { 'X-Attendance-Preview': 'loc:loc-imu-cs' },
+    });
+    assert.equal(locAdminMe.status, 200);
+    assert.deepEqual(locAdminMe.data.session.managedLocationIds, ['loc-imu-cs']);
+
+    const locAdminLocs = await req('/api/locations', {
+      headers: { 'X-Attendance-Preview': 'loc:loc-imu-cs' },
+    });
+    assert.equal(locAdminLocs.status, 200);
+    assert.equal(locAdminLocs.data.locations.find(l => l.id === 'loc-imu-cs').canManage, true);
+    assert.equal(locAdminLocs.data.locations.find(l => l.id !== 'loc-imu-cs').canManage, false);
+
+    const locAdminAssignable = await req('/api/users?scope=assignable', {
+      headers: { 'X-Attendance-Preview': 'loc:loc-imu-cs' },
+    });
+    assert.equal(locAdminAssignable.status, 200);
+    assert.ok(locAdminAssignable.data.users.length >= 2);
+
+    const groupAdminUsers = await req(`/api/users`, {
+      headers: { 'X-Attendance-Preview': `group:${firstGroupId}` },
+    });
+    assert.equal(groupAdminUsers.status, 200);
+    assert.ok(groupAdminUsers.data.users.every(u => u.groupId === firstGroupId));
   } finally {
     await srv.close();
   }

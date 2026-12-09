@@ -20,6 +20,15 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
     ? db.prepare('SELECT group_id FROM group_admins WHERE user_id = ?').all(user.id)
     : [];
   const managedGroupIds = managedRows.map(r => r.group_id);
+  const managedLocRows = user
+    ? db.prepare(`
+        SELECT la.location_id
+        FROM location_admins la
+        JOIN locations l ON l.id = la.location_id AND l.archived = 0
+        WHERE la.user_id = ?
+      `).all(user.id)
+    : [];
+  const managedLocationIds = managedLocRows.map(r => r.location_id);
   const isBootstrapAdmin = Boolean(openId && config.adminOpenIds.includes(openId));
   let actualRole = 'user';
   if (isDemo || isBootstrapAdmin || user?.role === 'org_admin') {
@@ -36,6 +45,7 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
     role: actualRole,
     actualRole,
     managedGroupIds,
+    managedLocationIds,
     groupId: user?.group_id || null,
     isBootstrapAdmin,
     previewing: false,
@@ -44,13 +54,19 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
   if (previewRole) {
     assert(actualRole === 'org_admin', '角色预览仅供组织管理员查看', 403);
     if (previewRole === 'user') {
-      return { ...base, role: 'user', managedGroupIds: [], previewing: true };
+      return { ...base, role: 'user', managedGroupIds: [], managedLocationIds: [], previewing: true };
     }
     if (previewRole.startsWith('group:')) {
       const gid = previewRole.slice(6);
       const exists = db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(gid);
       assert(Boolean(exists), '请选择有效的预览分组', 400);
-      return { ...base, role: 'group_admin', managedGroupIds: [gid], previewing: true };
+      return { ...base, role: 'group_admin', managedGroupIds: [gid], managedLocationIds: [], previewing: true };
+    }
+    if (previewRole.startsWith('loc:')) {
+      const lid = previewRole.slice(4);
+      const exists = db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(lid);
+      assert(Boolean(exists), '请选择有效的预览基地', 400);
+      return { ...base, role: 'user', managedGroupIds: [], managedLocationIds: [lid], previewing: true };
     }
     assert(false, '无效的角色预览参数', 400);
   }
@@ -66,10 +82,20 @@ export function isManager(session) {
   return session?.role === 'org_admin' || session?.role === 'group_admin';
 }
 
+export function isLocationAdmin(session) {
+  return session?.role === 'org_admin' || Boolean(session?.managedLocationIds?.length);
+}
+
 export function managesGroup(session, groupId) {
   if (!session) return false;
   if (session.role === 'org_admin') return true;
   return Boolean(groupId && session.managedGroupIds.includes(groupId));
+}
+
+export function managesLocation(session, locationId) {
+  if (!session) return false;
+  if (session.role === 'org_admin') return true;
+  return Boolean(locationId && session.managedLocationIds?.includes(locationId));
 }
 
 export function canViewUser(session, targetUser) {
@@ -93,9 +119,21 @@ export function requireManager(session) {
   assert(isManager(session), '此操作需要分组负责人或组织管理员权限', 403);
 }
 
+export function requireLocationAdmin(session) {
+  requireAuth(session);
+  assert(isLocationAdmin(session), '此操作需要基地管理员或组织管理员权限', 403);
+}
+
 export function requireManagesGroup(db, session, groupId) {
   requireManager(session);
   const group = db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(groupId);
   assert(Boolean(group), '请选择有效的管理分组', 400);
   assert(managesGroup(session, groupId), '只能管理自己负责的分组', 403);
+}
+
+export function requireManagesLocation(db, session, locationId) {
+  requireLocationAdmin(session);
+  const loc = db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(locationId);
+  assert(Boolean(loc), '请选择有效的工作基地', 400);
+  assert(managesLocation(session, locationId), '只能管理自己负责的工作基地', 403);
 }

@@ -18,6 +18,7 @@ export interface SessionInfo {
   role: UserRole;
   actualRole: UserRole;
   managedGroupIds: string[];
+  managedLocationIds: string[];
   groupId: string | null;
   isBootstrapAdmin: boolean;
   previewing: boolean;
@@ -33,6 +34,7 @@ export interface BootstrapData {
   memberTypeLabels: Record<string, string>;
   correctionReasons: Record<string, string>;
   previewGroups: Array<{ id: string; name: string }>;
+  previewLocations: Array<{ id: string; name: string; shortName: string }>;
   demoUsers?: Array<{ id: string; openId: string; name: string; role: UserRole; memberType: MemberType }>;
   integration: {
     feishuConfigured: boolean;
@@ -83,6 +85,7 @@ export interface UserProfile {
   groupName: string;
   role: UserRole;
   managedGroupIds: string[];
+  managedLocationIds?: string[];
   isBootstrapAdmin: boolean;
   exemptAttendance: boolean;
   exemptReason: string;
@@ -124,6 +127,9 @@ export interface LocationItem {
   color: string;
   layout: LocationLayout | null;
   workstationCount: number;
+  admins?: Array<{ id: string; name: string }>;
+  adminIds?: string[];
+  canManage?: boolean;
 }
 
 export interface WorkstationItem {

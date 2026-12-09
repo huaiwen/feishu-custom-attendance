@@ -167,6 +167,7 @@ export function UsersPage({ boot, onToast }: Props) {
       groupId: u.groupId || '',
       role: u.role,
       managedGroupIds: u.managedGroupIds || [],
+      managedLocationIds: u.managedLocationIds || [],
       exemptAttendance: u.exemptAttendance,
       exemptReason: u.exemptReason || '',
       notes: u.notes || '',
@@ -286,7 +287,7 @@ export function UsersPage({ boot, onToast }: Props) {
                   <RefreshCw size={13} />{syncing ? '同步中…' : '同步飞书通讯录'}
                 </button>
               )}
-              {boot.mode === 'feishu' && (
+              {isOrgAdmin && boot.mode === 'feishu' && (
                 <button className="ud-btn sm primary" onClick={openImport}>
                   <UserPlus size={13} />从飞书导入成员
                 </button>
@@ -425,7 +426,12 @@ export function UsersPage({ boot, onToast }: Props) {
                       <div style={{ fontSize: 12, fontWeight: 500 }}>
                         {u.groupName || <span className="ud-tag amber">未分组</span>}
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: u.groupName ? 0 : 2 }}>{ROLE_LABELS[u.role]}</div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: u.groupName ? 0 : 2 }}>
+                        {ROLE_LABELS[u.role]}
+                        {(u.managedLocationIds?.length || 0) > 0 && (
+                          <span className="ud-tag teal" style={{ marginLeft: 5, fontSize: 10 }}>基地管理员</span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
@@ -597,6 +603,29 @@ export function UsersPage({ boot, onToast }: Props) {
                         })}
                       />
                       {g.name}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {isOrgAdmin && form.role !== 'org_admin' && locations.length > 0 && (
+              <div className="ud-field">
+                <label className="ud-field-label">负责管理的基地（基地管理员，可叠加在组长或普通成员上）</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {locations.map(l => (
+                    <label key={l.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px', border: '1px solid var(--border-card)', borderRadius: 6, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={(form.managedLocationIds || []).includes(l.id)}
+                        onChange={e => setForm({
+                          ...form,
+                          managedLocationIds: e.target.checked
+                            ? [...(form.managedLocationIds || []), l.id]
+                            : (form.managedLocationIds || []).filter((id: string) => id !== l.id),
+                        })}
+                      />
+                      {l.shortName || l.name}
                     </label>
                   ))}
                 </div>

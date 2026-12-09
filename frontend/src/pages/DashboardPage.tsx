@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, MapPin, CheckCircle2, FileWarning, ArrowRight, RefreshCw } from 'lucide-react';
+import { AlertTriangle, MapPin, CheckCircle2, FileWarning, ArrowRight, RefreshCw, Armchair } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData } from '../types';
 import { StatusTag } from '../components/StatusTag';
-import { FloorplanBoard } from '../components/FloorplanBoard';
 
 interface Props {
   boot: BootstrapData;
@@ -12,14 +11,13 @@ interface Props {
 }
 
 export function DashboardPage({ boot, onNavigate, onToast }: Props) {
-  const [period, setPeriod] = useState<'am' | 'pm'>(new Date().getHours() < 13 ? 'am' : 'pm');
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  const load = async (targetPeriod = period) => {
+  const load = async () => {
     setLoading(true);
     try {
-      const res = await api(`/api/dashboard?period=${targetPeriod}`);
+      const res = await api('/api/dashboard');
       setData(res);
     } catch (e: any) {
       onToast(e.message || '加载实时看板失败', 'error');
@@ -28,13 +26,13 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
     }
   };
 
-  useEffect(() => { load(period); }, [boot.session.role, period]);
+  useEffect(() => { load(); }, [boot.session.role]);
 
   if (loading || !data) {
     return <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>正在汇总各基地实时在线状态…</div></div>;
   }
 
-  const { totals, siteCards, floorplans, pendingCorrectionsCount, alerts } = data;
+  const { totals, siteCards, pendingCorrectionsCount, alerts } = data;
 
   return (
     <div>
@@ -92,27 +90,19 @@ export function DashboardPage({ boot, onNavigate, onToast }: Props) {
         </div>
       </div>
 
-      {/* Live Room Floorplan Section */}
+      {/* Per-Base Live Attendance Section Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
-        <h2 style={{ fontSize: 15, fontWeight: 600 }}>实时房间工位看板（{data.today} · {period === 'am' ? '上午' : '下午'}）</h2>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <div style={{ display: 'inline-flex', border: '1px solid var(--border-card)', borderRadius: 6, overflow: 'hidden' }}>
-            <button type="button" className={`ud-btn sm ${period === 'am' ? 'primary' : 'ghost'}`} style={{ border: 0, borderRadius: 0 }} onClick={() => setPeriod('am')}>上午</button>
-            <button type="button" className={`ud-btn sm ${period === 'pm' ? 'primary' : 'ghost'}`} style={{ border: 0, borderRadius: 0 }} onClick={() => setPeriod('pm')}>下午</button>
-          </div>
-          <button className="ud-btn sm" onClick={() => load(period)}><RefreshCw size={13} />刷新</button>
+        <h2 style={{ fontSize: 15, fontWeight: 600 }}>各基地今日明细（{data.today}）</h2>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button className="ud-btn sm" onClick={load}><RefreshCw size={13} />刷新</button>
+          <button className="ud-btn sm" onClick={() => onNavigate('workstations')}>
+            <Armchair size={13} />工位看板
+          </button>
           <button className="ud-btn sm primary" onClick={() => onNavigate('reports')}>
             多维上下线报告 <ArrowRight size={13} />
           </button>
         </div>
       </div>
-
-      {floorplans && floorplans.filter((fp: any) => fp.layout).map((fp: any) => (
-        <FloorplanBoard key={fp.locationId} board={fp} editable={false} canBook={false} />
-      ))}
-
-      {/* Per-Base Live Attendance Cards */}
-      <h2 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>各基地今日明细</h2>
       {siteCards.length === 0 ? (
         <div className="ud-card">
           <div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>

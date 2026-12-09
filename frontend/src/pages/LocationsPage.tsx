@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid, Users, Search } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem } from '../types';
 import { Drawer } from '../components/Drawer';
@@ -12,7 +12,9 @@ interface Props {
 }
 
 export function LocationsPage({ boot, onToast }: Props) {
+  const isOrgAdmin = boot.session.role === 'org_admin';
   const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [allUsers, setAllUsers] = useState<Array<{ id: string; name: string; departmentPath?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [drawerItem, setDrawerItem] = useState<any>(null);
   const [configLocation, setConfigLocation] = useState<LocationItem | null>(null);
@@ -27,12 +29,18 @@ export function LocationsPage({ boot, onToast }: Props) {
   const [radius, setRadius] = useState(200);
   const [indoorTolerant, setIndoorTolerant] = useState(true);
   const [color, setColor] = useState('#3370ff');
+  const [adminIds, setAdminIds] = useState<string[]>([]);
+  const [adminSearch, setAdminSearch] = useState('');
 
   const load = async () => {
     setLoading(true);
     try {
-      const res = await api<{ locations: LocationItem[] }>('/api/locations');
-      setLocations(res.locations);
+      const [locRes, uRes] = await Promise.all([
+        api<{ locations: LocationItem[] }>('/api/locations'),
+        isOrgAdmin ? api<{ users: Array<{ id: string; name: string; departmentPath?: string }> }>('/api/users?scope=assignable') : Promise.resolve({ users: [] }),
+      ]);
+      setLocations(locRes.locations);
+      setAllUsers(uRes.users || []);
     } catch (e: any) {
       onToast(e.message || '加载地点失败', 'error');
     } finally {
@@ -41,6 +49,17 @@ export function LocationsPage({ boot, onToast }: Props) {
   };
 
   useEffect(() => { load(); }, []);
+
+  const visibleLocations = useMemo(
+    () => (isOrgAdmin ? locations : locations.filter(l => l.canManage)),
+    [locations, isOrgAdmin],
+  );
+
+  const filteredAdminUsers = useMemo(() => {
+    const q = adminSearch.trim().toLowerCase();
+    if (!q) return allUsers;
+    return allUsers.filter(u => `${u.name} ${u.departmentPath || ''}`.toLowerCase().includes(q));
+  }, [allUsers, adminSearch]);
 
   const openEdit = (loc?: LocationItem) => {
     setDrawerItem(loc || { isNew: true });
@@ -53,6 +72,8 @@ export function LocationsPage({ boot, onToast }: Props) {
     setRadius(loc?.radius ?? 200);
     setIndoorTolerant(loc ? loc.indoorTolerant : true);
     setColor(loc?.color || '#3370ff');
+    setAdminIds(loc?.adminIds || []);
+    setAdminSearch('');
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -60,7 +81,7 @@ export function LocationsPage({ boot, onToast }: Props) {
     if (latitude === '' || longitude === '') return onToast('请在地图上选点或填写经纬度坐标', 'error');
     setSaving(true);
     try {
-      const payload = {
+      const payload: any = {
         name, shortName, seatPrefix, address,
         latitude: Number(latitude),
         longitude: Number(longitude),
@@ -69,6 +90,7 @@ export function LocationsPage({ boot, onToast }: Props) {
         indoorTolerant,
         color,
       };
+      if (isOrgAdmin) payload.adminIds = adminIds;
       if (drawerItem?.isNew) {
         await api('/api/locations', payload, 'POST');
         onToast('工作基地已添加', 'success');
@@ -115,18 +137,20 @@ export function LocationsPage({ boot, onToast }: Props) {
         <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
           配置各工作基地定位与工位前缀；保存后点击基地卡片上的「配置工位与排布」即可建工位并摆放房间平面图。
         </p>
-        <button className="ud-btn primary" onClick={() => openEdit()}>
-          <Plus size={14} />新增基地 / 地点
-        </button>
+        {isOrgAdmin && (
+          <button className="ud-btn primary" onClick={() => openEdit()}>
+            <Plus size={14} />新增基地 / 地点
+          </button>
+        )}
       </div>
 
       {loading ? (
         <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>加载中…</div></div>
-      ) : locations.length === 0 ? (
-        <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>尚未添加工作基地，请先点击右上角新增。</div></div>
+      ) : visibleLocations.length === 0 ? (
+        <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 48, color: 'var(--ink-secondary)' }}>{isOrgAdmin ? '尚未添加工作基地，请先点击右上角新增。' : '暂无负责管理的工作基地。'}</div></div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: 14 }}>
-          {locations.map(loc => (
+          {visibleLocations.map(loc => (
             <div key={loc.id} className="ud-card" style={{ display: 'flex', flexDirection: 'column' }}>
               <div className="ud-card-head">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -150,12 +174,20 @@ export function LocationsPage({ boot, onToast }: Props) {
                     <Armchair size={12} />{loc.workstationCount} 个工位
                   </span>
                 </div>
+                {loc.admins && loc.admins.length > 0 && (
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <Users size={13} />
+                    <span>基地管理员：{loc.admins.map(a => a.name).join('、')}</span>
+                  </div>
+                )}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 'auto', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
                   <button className="ud-btn sm primary" onClick={() => setConfigLocation(loc)}>
                     <LayoutGrid size={13} />配置工位与排布
                   </button>
                   <button className="ud-btn text sm" onClick={() => openEdit(loc)}><Edit3 size={13} />编辑</button>
-                  <button className="ud-btn text sm" style={{ color: 'var(--red-ink)', marginLeft: 'auto' }} onClick={() => handleDelete(loc)}><Trash2 size={13} />删除</button>
+                  {isOrgAdmin && (
+                    <button className="ud-btn text sm" style={{ color: 'var(--red-ink)', marginLeft: 'auto' }} onClick={() => handleDelete(loc)}><Trash2 size={13} />删除</button>
+                  )}
                 </div>
               </div>
             </div>
@@ -231,7 +263,7 @@ export function LocationsPage({ boot, onToast }: Props) {
             </div>
           </div>
 
-          <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)' }}>
+          <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', marginBottom: 14 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500, cursor: 'pointer' }}>
               <input type="checkbox" checked={indoorTolerant} onChange={e => setIndoorTolerant(e.target.checked)} />
               <span>开启室内 GPS 宽容模式（推荐）</span>
@@ -240,6 +272,36 @@ export function LocationsPage({ boot, onToast }: Props) {
               教学楼、实验楼与大数据中心室内 GPS 误差常在 40–150m。开启后放宽误差上限并给予可控距离缓冲，同时记录真实距离与误差供审计。
             </p>
           </div>
+
+          {isOrgAdmin && (
+            <div className="ud-field">
+              <label className="ud-field-label">基地管理员（可配置本基地工位与排布图）</label>
+              <div style={{ position: 'relative', marginBottom: 8 }}>
+                <Search size={13} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ink-tertiary)' }} />
+                <input
+                  type="text"
+                  className="ud-input"
+                  style={{ paddingLeft: 28 }}
+                  placeholder="搜索成员姓名或部门…"
+                  value={adminSearch}
+                  onChange={e => setAdminSearch(e.target.value)}
+                />
+              </div>
+              <div style={{ maxHeight: 160, overflowY: 'auto', border: '1px solid var(--border-card)', borderRadius: 6, padding: 6, display: 'grid', gap: 4 }}>
+                {filteredAdminUsers.map(u => (
+                  <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 4, cursor: 'pointer', background: adminIds.includes(u.id) ? 'var(--lark-blue-tint)' : 'transparent' }}>
+                    <input
+                      type="checkbox"
+                      checked={adminIds.includes(u.id)}
+                      onChange={e => setAdminIds(prev => e.target.checked ? [...prev, u.id] : prev.filter(id => id !== u.id))}
+                    />
+                    <span style={{ fontWeight: 500, fontSize: 13 }}>{u.name}</span>
+                    <span style={{ fontSize: 11, color: 'var(--ink-secondary)', marginLeft: 'auto' }}>{u.departmentPath || ''}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </form>
       </Drawer>
     </div>

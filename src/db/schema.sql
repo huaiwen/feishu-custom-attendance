@@ -81,6 +81,12 @@ CREATE TABLE IF NOT EXISTS group_admins (
   PRIMARY KEY (group_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS location_admins (
+  location_id TEXT NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (location_id, user_id)
+);
+
 -- Physical workstations per attendance location (supports dedicated, shared, and flexible/hot desks)
 CREATE TABLE IF NOT EXISTS workstations (
   id TEXT PRIMARY KEY,

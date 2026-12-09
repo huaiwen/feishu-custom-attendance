@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Armchair, AlertTriangle, CheckCircle2, Calendar, ArrowRight } from 'lucide-react';
+import { Armchair, AlertTriangle, CheckCircle2, Calendar, ArrowRight, Users, MapPin } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem } from '../types';
 import { FloorplanBoard } from '../components/FloorplanBoard';
@@ -22,8 +22,12 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
   const [locationId, setLocationId] = useState('');
   const [date, setDate] = useState(boot.today);
   const [period, setPeriod] = useState<'am' | 'pm'>(new Date().getHours() < 13 ? 'am' : 'pm');
+  const [onlyMyGroup, setOnlyMyGroup] = useState(false);
+  const [autoPickedSite, setAutoPickedSite] = useState(false);
   const [board, setBoard] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+
+  const scopeKey = `${boot.session.role}:${boot.session.userId}:${(boot.session.managedGroupIds || []).join(',')}`;
 
   const loadLocations = async () => {
     try {
@@ -41,8 +45,21 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
     setLoading(true);
     try {
       const q = new URLSearchParams({ date: targetDate, period: targetPeriod, ...(locId ? { locationId: locId } : {}) });
-      const res = await api(`/api/workstations/board?${q}`);
+      const res = await api<any>(`/api/workstations/board?${q}`);
       setBoard(res);
+      // For group admins: on first load, if current base has 0 of their members but another base has some, jump to that base automatically!
+      if (!autoPickedSite && res?.myGroupSummary && locId) {
+        const counts = res.myGroupSummary.locationCounts || {};
+        if (!counts[locId]) {
+          const best = Object.entries(counts).sort((a: any, b: any) => Number(b[1]) - Number(a[1]))[0];
+          if (best && best[0] && best[0] !== locId) {
+            setAutoPickedSite(true);
+            setLocationId(best[0]);
+            return;
+          }
+        }
+        setAutoPickedSite(true);
+      }
     } catch (e: any) {
       onToast(e.message || '加载工位看板失败', 'error');
     } finally {
@@ -50,19 +67,31 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
     }
   };
 
-  useEffect(() => { loadLocations(); }, []);
-  useEffect(() => { if (locations.length > 0) loadBoard(); else setLoading(false); }, [locationId, date, period, locations.length]);
+  useEffect(() => {
+    setAutoPickedSite(false);
+    loadLocations();
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (locations.length > 0) loadBoard();
+    else setLoading(false);
+  }, [locationId, date, period, locations.length, scopeKey]);
+
+  const myGroup = board?.myGroupSummary || null;
 
   const groupedByZone = useMemo(() => {
     if (!board?.workstations) return [];
+    const list = onlyMyGroup && myGroup
+      ? board.workstations.filter((w: any) => w.hasMyGroupMember)
+      : board.workstations;
     const map = new Map<string, any[]>();
-    for (const w of board.workstations) {
+    for (const w of list) {
       const key = w.zone || w.buildingRoom || w.locationShortName || '未分区工位';
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(w);
     }
     return [...map.entries()];
-  }, [board]);
+  }, [board, onlyMyGroup, myGroup]);
 
   return (
     <div>
@@ -73,15 +102,32 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
             <button className={`ud-btn sm ${locationId === '' ? 'primary' : ''}`} onClick={() => setLocationId('')}>
               全部基地
             </button>
-            {locations.map(l => (
-              <button key={l.id} className={`ud-btn sm ${locationId === l.id ? 'primary' : ''}`} onClick={() => setLocationId(l.id)}>
-                <span style={{ width: 8, height: 8, borderRadius: 2, background: l.color, display: 'inline-block' }} />
-                {l.shortName}{l.seatPrefix ? ` (${l.seatPrefix})` : ''}
-              </button>
-            ))}
+            {locations.map(l => {
+              const groupCnt = myGroup?.locationCounts?.[l.id] || 0;
+              return (
+                <button key={l.id} className={`ud-btn sm ${locationId === l.id ? 'primary' : ''}`} onClick={() => setLocationId(l.id)}>
+                  <span style={{ width: 8, height: 8, borderRadius: 2, background: l.color, display: 'inline-block' }} />
+                  {l.shortName}{l.seatPrefix ? ` (${l.seatPrefix})` : ''}
+                  {groupCnt > 0 && (
+                    <span style={{ fontSize: 10, padding: '0 5px', borderRadius: 99, background: locationId === l.id ? 'rgba(255,255,255,0.22)' : 'var(--blue-bg)', color: locationId === l.id ? '#fff' : 'var(--lark-blue)', fontWeight: 600 }}>
+                      本组{groupCnt}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
+            {myGroup && (
+              <button
+                type="button"
+                className={`ud-btn sm ${onlyMyGroup ? 'primary' : ''}`}
+                onClick={() => setOnlyMyGroup(v => !v)}
+              >
+                <Users size={13} />{onlyMyGroup ? '已只看本组工位' : '只看本组工位'}
+              </button>
+            )}
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <Calendar size={14} color="var(--ink-secondary)" />
               <input type="date" className="ud-input" style={{ width: 142 }} value={date} onChange={e => setDate(e.target.value)} />
@@ -129,12 +175,62 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
         </div>
       )}
 
+      {/* Group Admin Highlight Summary Banner */}
+      {myGroup && (
+        <div className="ud-card" style={{ marginBottom: 14, borderColor: 'var(--lark-blue-border)', background: 'var(--lark-blue-tint)' }}>
+          <div className="ud-card-body" style={{ padding: '12px 14px', display: 'grid', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                <Users size={15} color="var(--lark-blue)" />
+                <strong>本组成员工位概览（共 {myGroup.totalMembers} 人）</strong>
+                <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                  本基地已分布 <strong>{myGroup.desksHere}</strong> 个工位 · 在线 <strong style={{ color: 'var(--green-ink)' }}>{myGroup.online}</strong> · 未签到 <strong style={{ color: myGroup.missing > 0 ? 'var(--red-ink)' : undefined }}>{myGroup.missing}</strong> · 待签到 {myGroup.expected}
+                </span>
+              </div>
+              <span className="ud-tag blue">蓝框为本组成员工位</span>
+            </div>
+
+            {myGroup.otherLocationMembers?.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12, color: 'var(--ink-secondary)' }}>
+                <MapPin size={13} color="var(--lark-blue)" />
+                <span>本组另有 {myGroup.otherLocationMembers.length} 人在其他基地：</span>
+                {myGroup.otherLocationMembers.slice(0, 6).map((m: any) => (
+                  <button
+                    key={m.userId}
+                    type="button"
+                    className="ud-btn sm"
+                    style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => setLocationId(m.locationId)}
+                  >
+                    {m.userName}（{m.locationShortName} · {m.workstationCode}）
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {myGroup.unboundMembers?.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', fontSize: 12, color: 'var(--amber-ink)' }}>
+                <span>
+                  本组还有 <strong>{myGroup.unboundMembers.length}</strong> 人尚未绑定工位（{myGroup.unboundMembers.slice(0, 6).map((m: any) => m.userName).join('、')}{myGroup.unboundMembers.length > 6 ? ' 等' : ''}），绑定后将立即出现在排布图上。
+                </span>
+                {onNavigate && (
+                  <button type="button" className="ud-btn sm" onClick={() => onNavigate('users')}>
+                    去绑定工位 <ArrowRight size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Read-Only Room Grid Floorplan */}
       {board && locationId && (
         <FloorplanBoard
           board={board}
           editable={false}
           canBook={false}
+          onlyMyGroup={onlyMyGroup}
           currentUserId={boot.session.userId}
           isManager={false}
         />
@@ -166,10 +262,11 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
               {desks.map((desk: any) => {
                 const typeInfo = SEAT_TYPE_LABELS[desk.seatType] || SEAT_TYPE_LABELS.dedicated;
                 return (
-                  <div key={desk.id} className={`desk-card status-${desk.status}`}>
+                  <div key={desk.id} className={`desk-card status-${desk.status} ${desk.hasMyGroupMember ? 'is-my-group' : ''}`}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                       <strong style={{ fontSize: 15 }} className="tabular">{desk.displayCode || desk.code}</strong>
                       <span className={`ud-tag ${typeInfo.tone}`}>{typeInfo.label}</span>
+                      {desk.hasMyGroupMember && <span className="ud-tag blue" style={{ marginLeft: 'auto' }}>本组</span>}
                     </div>
 
                     <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
@@ -193,7 +290,10 @@ export function WorkstationsPage({ boot, onToast, onNavigate }: Props) {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
                         {desk.assigneeStates.map((st: any) => (
                           <div key={st.userId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
-                            <span style={{ fontWeight: 500 }}>{st.userName}</span>
+                            <span style={{ fontWeight: st.inMyGroup ? 700 : 500, color: st.inMyGroup ? 'var(--lark-blue-hover)' : undefined }}>
+                              {st.userName}
+                              {st.inMyGroup && <span style={{ fontSize: 10, marginLeft: 4, color: 'var(--lark-blue)' }}>· 本组</span>}
+                            </span>
                             <span className={`ud-tag ${
                               st.presence === 'online' ? 'green'
                                 : st.presence === 'late' ? 'amber'

@@ -735,6 +735,30 @@ a:hover { text-decoration: underline; }
 .fp-desk.status-expected { background: var(--lark-blue-tint); border-color: var(--lark-blue-border); }
 .fp-desk.status-available_temp { background: #f6fdf9; border: 1px dashed var(--green-border); }
 .fp-desk.status-available { background: #fafcff; border: 1px dashed var(--lark-blue-border); }
+.fp-desk.is-my-group, .desk-card.is-my-group {
+  box-shadow: 0 0 0 2px var(--lark-blue);
+  position: relative;
+}
+.fp-desk.dim-other-group {
+  opacity: 0.34;
+}
+.roster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+.roster-card {
+  border: 1px solid var(--border-card);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.roster-card.st-missing { border-color: var(--red-border); background: #fff9f9; }
+.roster-card.st-online { border-color: var(--green-border); background: #f6fdf9; }
+.roster-card.st-late { border-color: var(--amber-border); background: #fffbf2; }
 
 .fp-desk-top {
   display: flex;

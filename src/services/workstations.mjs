@@ -533,13 +533,14 @@ export function cancelWorkstationBooking(db, actor, bookingId, canManageAll = fa
  * - available_temp: assigned users are all in class / on leave / rest -> temporarily free!
  * - available: flexible / unassigned seat ready to book
  */
-export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, now = new Date()) {
+export function buildWorkstationBoard(db, { locationId, date, period = 'am', managedUserIds = null }, now = new Date()) {
   assert(validDate(date), '日期格式须为 YYYY-MM-DD');
   assert(period === 'am' || period === 'pm', '时段须为 am（上午）或 pm（下午）');
 
   const location = locationId
     ? db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(locationId)
     : null;
+  const groupsMap = new Map(db.prepare('SELECT id, name FROM attendance_groups').all().map(g => [g.id, g.name]));
 
   const desks = listWorkstations(db, { locationId });
   const deskIds = desks.map(d => d.id);
@@ -628,6 +629,9 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
       userName: user.name,
       employeeNo: user.employee_no || '',
       memberType: user.member_type || 'phd',
+      groupId: user.group_id || '',
+      groupName: user.group_id ? (groupsMap.get(user.group_id) || '') : '',
+      inMyGroup: Boolean(managedUserIds && managedUserIds.has(user.id)),
       presence,
       presenceLabel,
       onlineAt,
@@ -646,6 +650,7 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
       userId: b.user_id,
       userName: b.user_name,
       employeeNo: b.employee_no || '',
+      inMyGroup: Boolean(managedUserIds && managedUserIds.has(b.user_id)),
       period: b.period,
       note: b.note || '',
       presence: bState?.presence || 'expected',
@@ -714,15 +719,92 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
       availableCount++;
     }
 
+    const hasMyGroupMember = assigneeStates.some(s => s.inMyGroup) || deskBookings.some(b => b.inMyGroup);
+
     return {
       ...desk,
       status,
       statusLabel,
       canBook,
+      hasMyGroupMember,
       assigneeStates,
       bookings: deskBookings,
     };
   });
+
+  // Group-admin specific rollup: highlight their members' desks, unbound members & members at other sites
+  let myGroupSummary = null;
+  if (managedUserIds && managedUserIds.size > 0) {
+    const managedArr = [...managedUserIds];
+    const ph = managedArr.map(() => '?').join(',');
+    const managedUsers = db.prepare(`SELECT id, name, employee_no, member_type, exempt_attendance FROM users WHERE id IN (${ph}) AND active = 1 ORDER BY name COLLATE NOCASE ASC`).all(...managedArr);
+    const allAssignRows = db.prepare(`
+      SELECT a.user_id, w.location_id, w.code, l.short_name AS loc_short, l.name AS loc_name, l.seat_prefix
+      FROM workstation_assignments a
+      JOIN workstations w ON w.id = a.workstation_id AND w.active = 1
+      JOIN locations l ON l.id = w.location_id AND l.archived = 0
+      WHERE a.user_id IN (${ph})
+    `).all(...managedArr);
+
+    const assignByUser = new Map();
+    const locUserSets = new Map();
+    for (const r of allAssignRows) {
+      if (!assignByUser.has(r.user_id)) assignByUser.set(r.user_id, []);
+      assignByUser.get(r.user_id).push(r);
+      if (!locUserSets.has(r.location_id)) locUserSets.set(r.location_id, new Set());
+      locUserSets.get(r.location_id).add(r.user_id);
+    }
+
+    const locationCounts = {};
+    for (const [lid, s] of locUserSets.entries()) locationCounts[lid] = s.size;
+
+    const unboundMembers = [];
+    const otherLocationMembers = [];
+    for (const u of managedUsers) {
+      const assigns = assignByUser.get(u.id) || [];
+      if (assigns.length === 0) {
+        if (!u.exempt_attendance && u.member_type !== 'teacher') {
+          unboundMembers.push({ userId: u.id, userName: u.name, employeeNo: u.employee_no || '' });
+        }
+      } else if (locationId && !assigns.some(a => a.location_id === locationId)) {
+        const first = assigns[0];
+        otherLocationMembers.push({
+          userId: u.id,
+          userName: u.name,
+          locationId: first.location_id,
+          locationShortName: first.loc_short || first.loc_name,
+          workstationCode: formatPrefixedSeatCode(first.seat_prefix, first.code),
+        });
+      }
+    }
+
+    const myDesks = items.filter(d => d.hasMyGroupMember);
+    const seenOnline = new Set();
+    const seenMissing = new Set();
+    const seenExpected = new Set();
+    const seenExcused = new Set();
+    for (const d of myDesks) {
+      for (const st of d.assigneeStates) {
+        if (!st.inMyGroup) continue;
+        if (st.presence === 'online' || st.presence === 'late') seenOnline.add(st.userId);
+        else if (st.presence === 'missing') seenMissing.add(st.userId);
+        else if (st.presence === 'expected') seenExpected.add(st.userId);
+        else if (st.presence === 'in_class' || st.presence === 'on_leave') seenExcused.add(st.userId);
+      }
+    }
+
+    myGroupSummary = {
+      totalMembers: managedUsers.length,
+      desksHere: myDesks.length,
+      online: seenOnline.size,
+      missing: seenMissing.size,
+      expected: seenExpected.size,
+      excused: seenExcused.size,
+      unboundMembers,
+      otherLocationMembers,
+      locationCounts,
+    };
+  }
 
   return {
     locationId: locationId || '',
@@ -742,6 +824,7 @@ export function buildWorkstationBoard(db, { locationId, date, period = 'am' }, n
       tempFreed: tempFreedCount,
       conflict: conflictCount,
     },
+    myGroupSummary,
     workstations: items,
   };
 }

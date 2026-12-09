@@ -8,6 +8,7 @@ interface FloorplanBoardProps {
   board: any;
   editable?: boolean;
   canBook?: boolean;
+  onlyMyGroup?: boolean;
   onBookDesk?: (desk: any) => void;
   onCancelBooking?: (bookingId: string) => void;
   onSaveLayout?: (layout: LocationLayout) => Promise<void>;
@@ -29,6 +30,7 @@ export function FloorplanBoard({
   board,
   editable = false,
   canBook = false,
+  onlyMyGroup = false,
   onBookDesk,
   onCancelBooking,
   onSaveLayout,
@@ -206,19 +208,26 @@ export function FloorplanBoard({
     const activeBooking = desk.bookings?.[0];
 
     const clickable = editing || Boolean(onEditDesk);
+    const isMyGroupDesk = Boolean(desk.hasMyGroupMember);
+    const dimOther = Boolean(onlyMyGroup && !isMyGroupDesk);
     return (
       <div
         key={cell.id}
         style={{ ...style, cursor: clickable ? 'pointer' : undefined }}
         title={editing ? '点击调整排布位置' : onEditDesk ? '点击编辑工位与绑定成员' : undefined}
-        className={`fp-cell fp-desk status-${desk.status} ${editing ? 'is-editing' : ''}`}
+        className={`fp-cell fp-desk status-${desk.status} ${editing ? 'is-editing' : ''} ${isMyGroupDesk ? 'is-my-group' : ''} ${dimOther ? 'dim-other-group' : ''}`}
         onClick={() => {
           if (editing) openEditorForSlot(cell.row, cell.col, cell);
           else if (onEditDesk) onEditDesk(desk);
         }}
       >
         <div className="fp-desk-top">
-          <strong className="fp-desk-code tabular">{desk.displayCode || desk.code}</strong>
+          <strong className="fp-desk-code tabular">
+            {desk.displayCode || desk.code}
+            {isMyGroupDesk && (
+              <span style={{ marginLeft: 4, fontSize: 10, padding: '0 4px', borderRadius: 3, background: 'var(--lark-blue)', color: '#fff', fontWeight: 600 }}>本组</span>
+            )}
+          </strong>
           <span className="fp-desk-pill">
             {desk.status === 'online' && <><CheckCircle2 size={11} />在线</>}
             {desk.status === 'late' && <><Clock size={11} />晚到</>}
@@ -234,7 +243,9 @@ export function FloorplanBoard({
           {desk.assigneeStates?.length > 0 ? (
             desk.assigneeStates.map((st: any) => (
               <div key={st.userId} className={`fp-person p-${st.presence}`}>
-                <span className="fp-person-name">{st.userName}</span>
+                <span className="fp-person-name" style={{ color: st.inMyGroup ? 'var(--lark-blue-hover)' : undefined }}>
+                  {st.userName}
+                </span>
                 <span className="fp-person-meta">
                   {st.presence === 'online' && st.onlineAt ? formatShanghaiTime(st.onlineAt) : st.presenceLabel}
                 </span>

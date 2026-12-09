@@ -1458,6 +1458,102 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
   const report = buildAttendanceReport(db, visibleUsers, { from: today, to: today }, now);
 
   const visibleIds = new Set(visibleUsers.map(u => u.id));
+  const groupsMap = new Map(db.prepare('SELECT id, name FROM attendance_groups').all().map(g => [g.id, g.name]));
+  const userNodesMap = new Map();
+  for (const n of report.nodes) {
+    if (!userNodesMap.has(n.userId)) userNodesMap.set(n.userId, []);
+    userNodesMap.get(n.userId).push(n);
+  }
+  const byUserSummaryMap = new Map(report.byUser.map(u => [u.userId, u]));
+  const wsAssignedSet = new Set(
+    db.prepare('SELECT DISTINCT user_id FROM workstation_assignments').all().map(r => r.user_id),
+  );
+
+  const memberRoster = visibleUsers.map(u => {
+    const uSum = byUserSummaryMap.get(u.id);
+    const uNodes = userNodesMap.get(u.id) || [];
+    const dayEgg = computeDayEggStats(uNodes, { date: today, now });
+    const punchedNodes = uNodes.filter(n => n.record?.punchedAt).sort((a, b) => b.record.punchedAt.localeCompare(a.record.punchedAt));
+    const latestPunchAt = punchedNodes[0]?.record?.punchedAt || null;
+
+    // Determine real-time presence status
+    let todayStatus = 'rest';
+    let todayStatusLabel = '今日无排班';
+    const hasMissing = uNodes.some(n => n.status === 'missing');
+    const hasLateOrEarly = uNodes.some(n => n.status === 'late' || n.status === 'early');
+    const hasInWithoutOut = uNodes.some(n => n.kind === 'in' && n.record && !uNodes.some(o => o.segmentIndex === n.segmentIndex && o.kind === 'out' && o.record));
+    const hasAnyPunch = punchedNodes.length > 0;
+    const allDone = uNodes.length > 0 && uNodes.every(n => n.record || ['on_leave', 'in_class'].includes(n.status));
+    const allClass = uNodes.length > 0 && uNodes.every(n => n.status === 'in_class');
+    const allLeave = uNodes.length > 0 && uNodes.every(n => n.status === 'on_leave');
+    const allExcused = uNodes.length > 0 && uNodes.every(n => ['on_leave', 'in_class'].includes(n.status));
+
+    if (u.exempt_attendance) {
+      todayStatus = 'exempt';
+      todayStatusLabel = '免签';
+    } else if (uNodes.length === 0) {
+      todayStatus = 'rest';
+      todayStatusLabel = '今日无排班';
+    } else if (hasInWithoutOut) {
+      todayStatus = hasLateOrEarly ? 'late' : 'online';
+      todayStatusLabel = hasLateOrEarly ? '晚到在岗' : '在岗中';
+    } else if (hasMissing) {
+      todayStatus = 'missing';
+      todayStatusLabel = '有未签到';
+    } else if (hasLateOrEarly) {
+      todayStatus = 'late';
+      todayStatusLabel = '晚到/早退';
+    } else if (allClass) {
+      todayStatus = 'in_class';
+      todayStatusLabel = '上课中';
+    } else if (allLeave) {
+      todayStatus = 'on_leave';
+      todayStatusLabel = '已请假';
+    } else if (allExcused) {
+      todayStatus = 'on_leave';
+      todayStatusLabel = '请假/上课';
+    } else if (allDone || hasAnyPunch) {
+      todayStatus = 'online';
+      todayStatusLabel = allDone ? '今日已完成' : '已签到';
+    } else {
+      todayStatus = 'pending';
+      todayStatusLabel = '待签到';
+    }
+
+    return {
+      userId: u.id,
+      name: u.name,
+      employeeNo: u.employee_no || '',
+      memberType: u.member_type || 'phd',
+      groupId: u.group_id || '',
+      groupName: u.group_id ? (groupsMap.get(u.group_id) || '') : '未分组',
+      researchGroup: u.research_group || '',
+      exemptAttendance: Boolean(u.exempt_attendance),
+      hasWorkstation: wsAssignedSet.has(u.id),
+      primaryLocationName: uSum?.primaryLocationName || '',
+      primaryWorkstationLabel: uSum?.primaryWorkstationLabel || '',
+      todayStatus,
+      todayStatusLabel,
+      latestPunchAt,
+      todayHours: dayEgg.hours,
+      ongoingHours: dayEgg.ongoingHours,
+      focusStatus: u.focus_status_date === today ? (u.focus_status || '') : '',
+    };
+  });
+
+  const rosterOrder = { missing: 0, late: 1, online: 2, pending: 3, in_class: 4, on_leave: 4, rest: 5, exempt: 6 };
+  memberRoster.sort((a, b) => (rosterOrder[a.todayStatus] ?? 9) - (rosterOrder[b.todayStatus] ?? 9) || a.name.localeCompare(b.name, 'zh-CN'));
+
+  const rosterSummary = {
+    total: memberRoster.length,
+    online: memberRoster.filter(m => m.todayStatus === 'online').length,
+    missing: memberRoster.filter(m => m.todayStatus === 'missing').length,
+    late: memberRoster.filter(m => m.todayStatus === 'late').length,
+    pending: memberRoster.filter(m => m.todayStatus === 'pending').length,
+    excused: memberRoster.filter(m => m.todayStatus === 'in_class' || m.todayStatus === 'on_leave').length,
+    unboundCount: memberRoster.filter(m => !m.hasWorkstation && !m.exemptAttendance && m.memberType !== 'teacher').length,
+  };
+
   const pendingCorrections = db.prepare(`
     SELECT c.*, u.name AS user_name, u.employee_no, u.member_type
     FROM correction_requests c
@@ -1487,7 +1583,7 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
       && !groupAdminUserIds.has(u.id)
       && !(u.group_id && teacherGroupIds.has(u.group_id)),
     )
-    .filter(u => !db.prepare('SELECT 1 FROM workstation_assignments WHERE user_id = ? LIMIT 1').get(u.id))
+    .filter(u => !wsAssignedSet.has(u.id))
     .map(u => ({ id: u.id, name: u.name }));
 
   const unmatchedApprovals = db.prepare(`
@@ -1518,6 +1614,8 @@ export function buildDashboard(db, visibleUsers, now = new Date()) {
     today,
     generatedAt: now.toISOString(),
     totals: report.totals,
+    rosterSummary,
+    memberRoster,
     siteCards,
     todayAnomalies: report.anomalies,
     pendingCorrectionsCount: pendingCorrections.length,

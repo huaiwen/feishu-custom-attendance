@@ -401,11 +401,17 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const today = clockParts(nowDate).date;
         const period = url.searchParams.get('period') || (clockParts(nowDate).minutes < 13 * 60 ? 'am' : 'pm');
         const baseDashboard = buildDashboard(db, visibleUsers, nowDate);
+        const managedUserIds = isOrgAdmin(session) ? null : new Set(visibleUsers.map(u => u.id));
+        const managedGroupNames = isOrgAdmin(session)
+          ? []
+          : db.prepare('SELECT id, name FROM attendance_groups').all()
+            .filter(g => session.managedGroupIds.includes(g.id))
+            .map(g => g.name);
         const activeLocs = db.prepare('SELECT id FROM locations WHERE archived = 0 ORDER BY created_at ASC').all();
         const floorplans = activeLocs
-          .map(l => buildWorkstationBoard(db, { locationId: l.id, date: today, period }, nowDate))
+          .map(l => buildWorkstationBoard(db, { locationId: l.id, date: today, period, managedUserIds }, nowDate))
           .filter(b => b.workstations.length > 0 || b.layout);
-        return json(200, { ...baseDashboard, period, floorplans });
+        return json(200, { ...baseDashboard, period, managedGroupNames, floorplans });
       }
 
       // ============ Users & Feishu Directory ============
@@ -876,7 +882,10 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const locationId = url.searchParams.get('locationId') || '';
         const date = url.searchParams.get('date') || clockParts(new Date(nowMs)).date;
         const period = url.searchParams.get('period') || (clockParts(new Date(nowMs)).minutes < 13 * 60 ? 'am' : 'pm');
-        return json(200, buildWorkstationBoard(db, { locationId, date, period }, new Date(nowMs)));
+        const managedUserIds = isOrgAdmin(session)
+          ? null
+          : new Set(getVisibleUsers(db, session, { includeSelf: false }).map(u => u.id));
+        return json(200, buildWorkstationBoard(db, { locationId, date, period, managedUserIds }, new Date(nowMs)));
       }
 
       if (url.pathname === '/api/workstations/bookings' && req.method === 'POST') {

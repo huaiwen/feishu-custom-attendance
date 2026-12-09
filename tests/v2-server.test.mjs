@@ -192,6 +192,21 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     assert.equal(groupAdminUsers.status, 200);
     assert.ok(groupAdminUsers.data.users.every(u => u.groupId === firstGroupId));
 
+    const groupAdminDash = await req('/api/dashboard', {
+      headers: { 'X-Attendance-Preview': `group:${firstGroupId}` },
+    });
+    assert.equal(groupAdminDash.status, 200);
+    assert.ok(Array.isArray(groupAdminDash.data.memberRoster) && groupAdminDash.data.memberRoster.length === groupAdminUsers.data.users.length);
+    assert.ok(groupAdminDash.data.memberRoster.every(m => m.groupId === firstGroupId));
+
+    const groupAdminBoard = await req('/api/workstations/board?locationId=loc-imu-cs&period=am', {
+      headers: { 'X-Attendance-Preview': `group:${firstGroupId}` },
+    });
+    assert.equal(groupAdminBoard.status, 200);
+    assert.ok(groupAdminBoard.data.myGroupSummary);
+    assert.equal(groupAdminBoard.data.myGroupSummary.totalMembers, groupAdminUsers.data.users.length);
+    assert.ok(groupAdminBoard.data.workstations.some(w => w.hasMyGroupMember));
+
     // 11. Today check-in includes eggSummary & eggs CSV settlement export works
     const todayRes = await req('/api/checkin/today');
     assert.equal(todayRes.status, 200);

@@ -437,13 +437,13 @@ test('零硬件网络环境异常判定与在位抽查作废链路', async () =>
   assert.equal(reviewed.bonusEggs, 0);
 });
 
-test('连续签到满5天自动发忘签补救卡（幂等）、签到彩蛋奖励、信用自适应权重与防白干提醒', async () => {
+test('连续签到满3天自动发忘签补救卡（幂等）、签到彩蛋奖励、信用自适应权重与防白干提醒', async () => {
   const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
   const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
   const loc = db.prepare('SELECT * FROM locations WHERE id = ?').get('loc-imu-cs');
   const config = { mode: 'feishu', baseUrl: 'https://14.103.72.107:8443', appId: 'cli_test', remindersEnabled: true, adminOpenIds: [] };
 
-  // 1. Seed 5 consecutive weekdays (Mon Dec 7 - Fri Dec 11? Use Mon Nov 30 - Fri Dec 4, 2026 -> 5 consecutive valid >2h days)
+  // 1. Seed 5 consecutive weekdays (Mon Nov 30 - Fri Dec 4, 2026) -> crosses 3-day milestone -> unlocks 1 coupon
   const fiveDays = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'];
   for (const d of fiveDays) {
     db.prepare(`
@@ -460,9 +460,11 @@ test('连续签到满5天自动发忘签补救卡（幂等）、签到彩蛋奖�
     `).run(`p-s-out-${d}`, stu.id, stu.group_id || '', d, `${d}T12:05:00+08:00`, loc.id, loc.name, `${d}T12:05:00+08:00`);
   }
 
-  // First evaluation on Fri Dec 4 evening -> 5 consecutive days -> unlocks 1 makeup coupon
+  // Day 3 (Wed Dec 2) unlocks 1 makeup coupon; Fri Dec 4 (5 days) stays at 1 coupon until Day 6
   const sum1 = buildUserEggSummary(db, stu, new Date('2026-12-04T19:00:00+08:00'));
   assert.equal(sum1.cultivation.streakDays, 5);
+  assert.equal(sum1.cultivation.streakRewardCycle, 3);
+  assert.equal(sum1.cultivation.streakDaysToNext, 1);
   assert.equal(sum1.cultivation.makeupCoupons, 1);
   assert.equal(sum1.cultivation.justUnlockedCoupon, true);
 

@@ -8,7 +8,7 @@ import { evaluateNetworkContext, getVoidedSegmentKeys, computeUserTrustProfile }
 export const EGG_UNIT_RMB = 50;
 export const EGG_FULL_HOURS = 8;
 export const EGG_MIN_HOURS_EXCLUSIVE = 2;
-export const STREAK_REWARD_CYCLE = 5;
+export const STREAK_REWARD_CYCLE = 3;
 
 export function formatEggCount(val) {
   const n = Math.round((Number(val) || 0) * 100) / 100;
@@ -262,7 +262,7 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     }
   }
 
-  // Idempotently award 1 makeup coupon for every STREAK_REWARD_CYCLE (5) confirmed consecutive check-in days
+  // Idempotently award 1 makeup coupon for every STREAK_REWARD_CYCLE (3) confirmed consecutive check-in days
   let justUnlockedCoupon = false;
   if (anchorDate && confirmedStreakDays >= STREAK_REWARD_CYCLE && !user.exempt_attendance) {
     const nowIso = now.toISOString();
@@ -1039,7 +1039,7 @@ export function createCorrectionRequest(db, user, input, now = new Date()) {
 
     if (useCoupon) {
       const fresh = db.prepare('SELECT makeup_coupons FROM users WHERE id = ?').get(user.id);
-      assert(Number(fresh?.makeup_coupons || 0) >= 1, '当前没有可用的「忘签补救卡」（每连续签到满 5 天自动获赠 1 张）', 409);
+      assert(Number(fresh?.makeup_coupons || 0) >= 1, '当前没有可用的「忘签补救卡」（每连续签到满 3 天自动获赠 1 张）', 409);
       db.prepare('UPDATE users SET makeup_coupons = makeup_coupons - 1, updated_at = ? WHERE id = ?').run(ts, user.id);
 
       db.prepare(`

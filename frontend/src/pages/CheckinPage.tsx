@@ -465,7 +465,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         {/* Continuous Check-in Welfare Strip */}
         {!data.user.exemptAttendance && data.eggSummary?.cultivation && (() => {
           const c = data.eggSummary.cultivation;
-          const cycle = c.streakRewardCycle || 5;
+          const cycle = c.streakRewardCycle || 3;
           const prog = c.streakProgressInCycle ?? (c.streakDays % cycle);
           const toNext = c.streakDaysToNext ?? (cycle - prog);
           return (

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, XCircle, Wrench } from 'lucide-react';
-import { api, formatShanghaiDateTime } from '../api/client';
+import { CheckCircle2, XCircle, Wrench, Radio, Wifi, AlertTriangle } from 'lucide-react';
+import { api, formatShanghaiDateTime, formatShanghaiTime } from '../api/client';
 import type { BootstrapData, UserProfile } from '../types';
 import { StatusTag } from '../components/StatusTag';
 import { Drawer } from '../components/Drawer';
@@ -10,10 +10,22 @@ interface Props {
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }
 
+const SPOT_STATUS_MAP: Record<string, { label: string; tone: string }> = {
+  pending: { label: '待确认', tone: 'blue' },
+  passed: { label: '已通过', tone: 'green' },
+  missed: { label: '已超时', tone: 'amber' },
+  excused: { label: '合理免扣', tone: 'teal' },
+  voided: { label: '不在位·已作废', tone: 'red' },
+};
+
 export function CorrectionsPage({ boot, onToast }: Props) {
   const isManager = boot.session.role !== 'user';
+  const [tab, setTab] = useState<'corrections' | 'spotChecks'>('corrections');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending'>('all');
   const [items, setItems] = useState<any[]>([]);
+  const [spotChecks, setSpotChecks] = useState<any[]>([]);
+  const [spotTargetUserId, setSpotTargetUserId] = useState('');
+  const [triggeringSpot, setTriggeringSpot] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -35,13 +47,16 @@ export function CorrectionsPage({ boot, onToast }: Props) {
     setLoading(true);
     try {
       const q = statusFilter === 'pending' ? '?status=pending' : '';
-      const [cRes, uRes] = await Promise.all([
+      const [cRes, sRes, uRes] = await Promise.all([
         api<{ corrections: any[] }>(`/api/corrections${q}`),
+        api<{ spotChecks: any[] }>('/api/spot-checks'),
         isManager ? api<{ users: UserProfile[] }>('/api/users') : Promise.resolve({ users: [] }),
       ]);
       setItems(cRes.corrections);
+      setSpotChecks(sRes.spotChecks || []);
       setUsers(uRes.users);
       if (!mUserId && uRes.users.length > 0) setMUserId(uRes.users[0].id);
+      if (!spotTargetUserId && uRes.users.length > 0) setSpotTargetUserId(uRes.users[0].id);
     } catch (e: any) {
       onToast(e.message || '加载补签记录失败', 'error');
     } finally {
@@ -50,6 +65,31 @@ export function CorrectionsPage({ boot, onToast }: Props) {
   };
 
   useEffect(() => { load(); }, [statusFilter]);
+
+  const handleTriggerSpotCheck = async () => {
+    if (!spotTargetUserId) return onToast('请先选择成员', 'error');
+    setTriggeringSpot(true);
+    try {
+      await api('/api/spot-checks/trigger', { userId: spotTargetUserId, windowMin: 15 });
+      onToast('已向该成员发送在位抽查通知', 'success');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '发起抽查失败', 'error');
+    } finally {
+      setTriggeringSpot(false);
+    }
+  };
+
+  const handleReviewSpotCheck = async (id: string, action: 'excused' | 'voided') => {
+    if (action === 'voided' && !confirm('确定标记为「不在位」？该时段的累计工时与灵石将被作废。')) return;
+    try {
+      await api(`/api/spot-checks/${encodeURIComponent(id)}/review`, { action });
+      onToast(action === 'voided' ? '已标记不在位并作废本段工时' : '已标记合理免扣', 'success');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '操作失败', 'error');
+    }
+  };
 
   const handleReview = async (decision: 'approved' | 'rejected') => {
     if (!reviewing) return;
@@ -86,6 +126,122 @@ export function CorrectionsPage({ boot, onToast }: Props) {
 
   return (
     <div>
+      <div className="ud-tabs">
+        <button className={`ud-tab ${tab === 'corrections' ? 'active' : ''}`} onClick={() => setTab('corrections')}>
+          补签与异常申诉（{items.length}）
+        </button>
+        <button className={`ud-tab ${tab === 'spotChecks' ? 'active' : ''}`} onClick={() => setTab('spotChecks')}>
+          <Radio size={13} style={{ marginRight: 4, verticalAlign: -2 }} />在位抽查记录（{spotChecks.length}）
+        </button>
+      </div>
+
+      {tab === 'spotChecks' ? (
+        <div className="ud-card">
+          {isManager && (
+            <div className="ud-toolbar">
+              <select
+                className="ud-select"
+                style={{ width: 200 }}
+                value={spotTargetUserId}
+                onChange={e => setSpotTargetUserId(e.target.value)}
+              >
+                {users.map(u => <option key={u.id} value={u.id}>{u.name}{u.researchGroup ? ` · ${u.researchGroup}` : ''}</option>)}
+              </select>
+              <button type="button" className="ud-btn sm primary" disabled={triggeringSpot || !spotTargetUserId} onClick={handleTriggerSpotCheck}>
+                <Radio size={13} />{triggeringSpot ? '发送中…' : '立即发起在位抽查'}
+              </button>
+              <span style={{ fontSize: 12, color: 'var(--ink-secondary)', marginLeft: 'auto' }}>
+                自动随机抽查概率可在「成员与工位 → 管理分组」中按组配置
+              </span>
+            </div>
+          )}
+
+          <div className="ud-table-wrap">
+            <table className="ud-table">
+              <thead>
+                <tr>
+                  <th>成员</th>
+                  <th>日期 / 基地工位</th>
+                  <th>抽查时间 / 方式</th>
+                  <th>状态</th>
+                  <th>定位与网络环境</th>
+                  {isManager && <th>复核处理</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr><td colSpan={isManager ? 6 : 5} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
+                ) : spotChecks.length === 0 ? (
+                  <tr><td colSpan={isManager ? 6 : 5} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无在位抽查记录。</td></tr>
+                ) : spotChecks.map(sc => {
+                  const st = SPOT_STATUS_MAP[sc.status] || { label: sc.status, tone: 'gray' };
+                  return (
+                    <tr key={sc.id}>
+                      <td>
+                        <strong>{sc.userName}</strong>
+                        {sc.employeeNo && <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{sc.employeeNo}</div>}
+                      </td>
+                      <td>
+                        <div className="tabular" style={{ fontWeight: 500 }}>{sc.date} · 第 {sc.segmentIndex + 1} 段</div>
+                        <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                          {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''}
+                        </div>
+                      </td>
+                      <td className="tabular" style={{ fontSize: 12 }}>
+                        <div>{formatShanghaiTime(sc.triggeredAt)} – {formatShanghaiTime(sc.expiresAt)}</div>
+                        <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                          {sc.triggerMode === 'auto' ? '系统随机抽查' : '管理员手动抽查'}
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`ud-tag ${st.tone}`}>{st.label}</span>
+                        {sc.respondedAt && (
+                          <div className="tabular" style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 2 }}>
+                            确认于 {formatShanghaiTime(sc.respondedAt)}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ fontSize: 12 }}>
+                        {sc.distance !== null && sc.distance !== undefined ? (
+                          <div>距基地 {sc.distance}m</div>
+                        ) : <span style={{ color: 'var(--ink-tertiary)' }}>未响应</span>}
+                        {sc.clientSubnet && (
+                          <div className="tabular" style={{ fontSize: 11, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                            <Wifi size={11} />{sc.clientSubnet}{sc.networkType ? ` · ${sc.networkType}` : ''}
+                          </div>
+                        )}
+                        {sc.networkAnomaly && (
+                          <div style={{ marginTop: 3 }}>
+                            <span className="ud-tag amber" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <AlertTriangle size={11} />网络异常：{sc.networkAnomalyReason}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      {isManager && (
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {sc.status !== 'excused' && sc.status !== 'passed' && (
+                              <button className="ud-btn text sm" onClick={() => handleReviewSpotCheck(sc.id, 'excused')}>
+                                合理免扣
+                              </button>
+                            )}
+                            {sc.status !== 'voided' && (
+                              <button className="ud-btn text sm" style={{ color: 'var(--red-ink)' }} onClick={() => handleReviewSpotCheck(sc.id, 'voided')}>
+                                作废工时
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
       <div className="ud-card">
         <div className="ud-toolbar">
           <div style={{ display: 'flex', gap: 6 }}>
@@ -166,6 +322,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           </table>
         </div>
       </div>
+      )}
 
       {/* Review Drawer */}
       <Drawer

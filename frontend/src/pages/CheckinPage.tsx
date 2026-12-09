@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   MapPin, CheckCircle2, Clock, BookOpen, ShieldCheck, AlertCircle,
-  Armchair, CalendarOff, Sparkles, RefreshCw,
+  Armchair, CalendarOff, Sparkles, RefreshCw, Gem, Radio,
 } from 'lucide-react';
-import { api, acquirePosition, formatShanghaiTime } from '../api/client';
+import { api, acquirePosition, acquireNetworkType, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData, UserWorkstation } from '../types';
 import { StatusTag } from '../components/StatusTag';
 import { Drawer } from '../components/Drawer';
@@ -62,6 +62,13 @@ interface TodayPayload {
       qualifiedDays: number;
     };
   };
+  pendingSpotChecks?: Array<{
+    id: string;
+    date: string;
+    locationName: string;
+    workstationLabel: string;
+    expiresAt: string;
+  }>;
 }
 
 export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
@@ -70,6 +77,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   const [error, setError] = useState('');
   const [punching, setPunching] = useState(false);
   const [punchPhase, setPunchPhase] = useState('');
+  const [confirmingSpotId, setConfirmingSpotId] = useState('');
   const [liveClock, setLiveClock] = useState('');
   const [selectedNodeKey, setSelectedNodeKey] = useState('');
 
@@ -144,7 +152,10 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     setPunching(true);
     setPunchPhase('正在通过飞书获取位置…');
     try {
-      const fix = await acquirePosition(boot.mode);
+      const [fix, networkType] = await Promise.all([
+        acquirePosition(boot.mode),
+        acquireNetworkType(),
+      ]);
       setPunchPhase('正在校验基地围栏…');
       const res = await api<{ record: any }>('/api/checkin', {
         date: activeNode.date,
@@ -155,6 +166,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         accuracy: fix.accuracy,
         coordinateSystem: fix.coordinateSystem,
         locatedAt: new Date(fix.timestamp).toISOString(),
+        networkType,
       });
       const rec = res.record;
       const statusText = rec.status === 'normal' ? '正常' : rec.status === 'late' ? '晚到' : '提前签退';
@@ -186,6 +198,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         accuracy: 15,
         coordinateSystem: loc.coordinateSystem || 'gcj02',
         locatedAt: new Date().toISOString(),
+        networkType: 'wifi',
       });
       onToast(`演示${activeNode.kind === 'in' ? '签到' : '签退'}成功`, 'success');
       setSelectedNodeKey('');
@@ -195,6 +208,46 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     } finally {
       setPunching(false);
       setPunchPhase('');
+    }
+  };
+
+  const handleConfirmSpotCheck = async (spotId: string) => {
+    if (boot.session.previewing) return onToast('角色预览仅供查看，无法提交确认', 'error');
+    setConfirmingSpotId(spotId);
+    try {
+      let payload: any;
+      if (boot.mode === 'demo') {
+        const locs = await api<{ locations: any[] }>('/api/locations');
+        const loc = locs.locations[0];
+        payload = {
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          accuracy: 15,
+          coordinateSystem: loc.coordinateSystem || 'gcj02',
+          locatedAt: new Date().toISOString(),
+          networkType: 'wifi',
+        };
+      } else {
+        const [fix, networkType] = await Promise.all([
+          acquirePosition(boot.mode),
+          acquireNetworkType(),
+        ]);
+        payload = {
+          latitude: fix.latitude,
+          longitude: fix.longitude,
+          accuracy: fix.accuracy,
+          coordinateSystem: fix.coordinateSystem,
+          locatedAt: new Date(fix.timestamp).toISOString(),
+          networkType,
+        };
+      }
+      await api(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
+      onToast('在位抽查确认通过', 'success');
+      await load();
+    } catch (e: any) {
+      onToast(e.message || '抽查确认失败', 'error');
+    } finally {
+      setConfirmingSpotId('');
     }
   };
 
@@ -255,6 +308,35 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
 
   return (
     <div className="checkin-wrap">
+      {/* Active Spot-Check Confirmation Card */}
+      {data.pendingSpotChecks && data.pendingSpotChecks.length > 0 && (
+        <div className="ud-card" style={{ marginBottom: 12, borderColor: 'var(--amber)', background: 'var(--amber-bg)' }}>
+          <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 10 }}>
+            {data.pendingSpotChecks.map(sc => (
+              <div key={sc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14, color: 'var(--amber-ink)' }}>
+                    <Radio size={15} />
+                    <span>收到在位抽查 · 请在 {formatShanghaiTime(sc.expiresAt)} 前确认</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="ud-btn primary sm"
+                  disabled={confirmingSpotId === sc.id}
+                  onClick={() => handleConfirmSpotCheck(sc.id)}
+                >
+                  {confirmingSpotId === sc.id ? '定位确认中…' : '立即定位确认在位'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Compact Feishu Native User & Workstation Header */}
       <div className="checkin-profile-card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
@@ -401,8 +483,9 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   </>
                 ) : (
                   <>
+                    {!punching && activeNode.kind === 'in' && <Gem size={22} style={{ marginBottom: 2 }} />}
                     <span className="punch-circle-label" style={{ fontSize: 19 }}>
-                      {punching ? '定位中…' : activeNode.kind === 'in' ? '签到领鸡蛋' : '签退攒时长'}
+                      {punching ? '定位中…' : activeNode.kind === 'in' ? '签到领灵石' : '签退攒时长'}
                     </span>
                     <span className="punch-circle-clock">{liveClock}</span>
                     {willBeAbnormal && !punching && (
@@ -470,23 +553,25 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         ) : null}
       </div>
 
-      {/* Monthly Egg Ledger Card */}
+      {/* Monthly Spirit Stone Ledger Card */}
       {data.eggSummary && !data.user.exemptAttendance && (
         <div className="ud-card" style={{ marginBottom: 14 }}>
           <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14 }}>
-                <span aria-hidden="true">🥚</span>
-                <span>本月鸡蛋账本（{data.eggSummary.month.month}）</span>
+                <Gem size={16} color="var(--purple-ink)" />
+                <span>本月灵石账本（{data.eggSummary.month.month}）</span>
               </div>
-              <span className="ud-tag amber">¥{data.eggSummary.unitRmb} / 颗</span>
+              <span className="ud-tag purple">¥{data.eggSummary.unitRmb} / 颗</span>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-sidebar)' }}>
-                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>本月累计鸡蛋</div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: 'var(--amber-ink)', marginTop: 2 }}>
-                  {data.eggSummary.month.eggLabel} <span style={{ fontSize: 13, fontWeight: 500 }}>颗</span>
+                <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>本月累计灵石</div>
+                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: 'var(--purple-ink)', marginTop: 2, display: 'flex', alignItems: 'baseline', gap: 4 }}>
+                  <Gem size={16} style={{ alignSelf: 'center' }} />
+                  <span>{data.eggSummary.month.eggLabel}</span>
+                  <span style={{ fontSize: 13, fontWeight: 500 }}>颗</span>
                 </div>
               </div>
               <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-sidebar)' }}>
@@ -506,7 +591,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                     <span style={{ color: 'var(--lark-blue)' }}>（进行中 +{data.eggSummary.today.ongoingHours}h）</span>
                   )}
                 </span>
-                <span className="tabular" style={{ fontWeight: 600, color: data.eggSummary.today.eggs > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
+                <span className="tabular" style={{ fontWeight: 600, color: data.eggSummary.today.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>
                   {data.eggSummary.today.eggs > 0
                     ? `今日已得 ${data.eggSummary.today.eggLabel} 颗（¥${data.eggSummary.today.rewardRmb}）`
                     : '超过 2h 按时长比例折算'}
@@ -517,7 +602,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   style={{
                     height: '100%',
                     width: `${Math.min(100, (data.eggSummary.today.hours / 8) * 100)}%`,
-                    background: data.eggSummary.today.hours >= 8 ? 'var(--green)' : data.eggSummary.today.hours > 2 ? 'var(--amber)' : 'var(--lark-blue)',
+                    background: data.eggSummary.today.hours >= 8 ? 'var(--green)' : data.eggSummary.today.hours > 2 ? '#7f3bf5' : 'var(--lark-blue)',
                     borderRadius: 99,
                     transition: 'width 0.3s ease',
                   }}
@@ -525,15 +610,15 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 4 }} className="tabular">
                 <span>0h</span>
-                <span style={{ color: data.eggSummary.today.hours > 2 ? 'var(--amber-ink)' : undefined }}>2h · 起算线</span>
-                <span style={{ color: data.eggSummary.today.hours >= 4 ? 'var(--amber-ink)' : undefined }}>4h · 0.5颗</span>
-                <span style={{ color: data.eggSummary.today.hours >= 8 ? 'var(--green-ink)' : undefined }}>8h · 1颗(¥50)</span>
+                <span style={{ color: data.eggSummary.today.hours > 2 ? 'var(--purple-ink)' : undefined }}>2h · 起算线</span>
+                <span style={{ color: data.eggSummary.today.hours >= 4 ? 'var(--purple-ink)' : undefined }}>4h · 0.5颗</span>
+                <span style={{ color: data.eggSummary.today.hours >= 8 ? 'var(--green-ink)' : undefined }}>8h · 1颗(¥{data.eggSummary.unitRmb})</span>
               </div>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
               <span className="ud-tag green">满8h(1颗) ×{data.eggSummary.month.fullDays}</span>
-              <span className="ud-tag amber">比例折算(&gt;2h) ×{data.eggSummary.month.partialDays}</span>
+              <span className="ud-tag purple">比例折算(&gt;2h) ×{data.eggSummary.month.partialDays}</span>
               <span style={{ marginLeft: 'auto', color: 'var(--ink-secondary)' }} className="tabular">
                 本月共 {data.eggSummary.month.totalHours}h
               </span>

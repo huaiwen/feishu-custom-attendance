@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar, Gem, Wifi } from 'lucide-react';
 import { api, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData } from '../types';
 import { StatusTag } from './StatusTag';
@@ -130,8 +130,10 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
       {data?.summary && (
         <div className="ud-kpi-grid" style={{ marginBottom: 0 }}>
           <div className="ud-kpi">
-            <div className="ud-kpi-label">🥚 本月鸡蛋 / 折合兑换</div>
-            <div className="ud-kpi-value amber">{data.summary.eggLabel} 颗</div>
+            <div className="ud-kpi-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Gem size={13} color="var(--purple-ink)" />本月灵石 / 折合兑换
+            </div>
+            <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>{data.summary.eggLabel} 颗</div>
             <div className="ud-kpi-sub tabular">
               约 ¥{Number(data.summary.rewardRmb || 0).toFixed(data.summary.rewardRmb % 1 === 0 ? 0 : 2)}（¥{data.summary.unitRmb}/颗）
             </div>
@@ -265,8 +267,8 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
                         </span>
                       </div>
 
-                      <div style={{ minHeight: 14, fontSize: 10, fontWeight: 600, color: 'var(--amber-ink)' }} className="tabular">
-                        {day.eggs > 0 ? `🥚${day.eggLabel}` : ''}
+                      <div style={{ minHeight: 14, fontSize: 10, fontWeight: 600, color: 'var(--purple-ink)', display: 'inline-flex', alignItems: 'center', gap: 2 }} className="tabular">
+                        {day.eggs > 0 && <><Gem size={10} />{day.eggLabel}</>}
                       </div>
                     </button>
                   );
@@ -307,8 +309,8 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
                 </span>
               )}
               {selectedDay.eggs > 0 && (
-                <span className="ud-tag amber">
-                  🥚 {selectedDay.eggLabel} 颗（¥{selectedDay.rewardRmb}）
+                <span className="ud-tag purple" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Gem size={11} /> {selectedDay.eggLabel} 颗（¥{selectedDay.rewardRmb}）
                 </span>
               )}
             </div>
@@ -365,6 +367,16 @@ export function MonthlyCalendarView({ boot, users = [], onOpenAppeal, onToast, r
                         {node.inClass && node.courses?.length > 0 && (
                           <span style={{ color: 'var(--teal-ink)' }}>
                             课程：{node.courses.map(c => c.courseName).join('、')}
+                          </span>
+                        )}
+                        {node.record?.clientSubnet && (
+                          <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Wifi size={11} />{node.record.clientSubnet}{node.record.networkType ? ` · ${node.record.networkType}` : ''}
+                          </span>
+                        )}
+                        {node.record?.networkAnomaly && (
+                          <span className="ud-tag amber" title={node.record.networkAnomalyReason}>
+                            网络异常：{node.record.networkAnomalyReason}
                           </span>
                         )}
                         {node.record?.note && <span>{node.record.note}</span>}

@@ -221,6 +221,7 @@ function resolveSegmentLocation(seg, userWorkstations, dayBookings, locationsByI
     locationRadius: location?.radius || 0,
     locationAddress: location?.address || '',
     indoorTolerant: Boolean(location?.indoor_tolerant),
+    eggUnitRmb: Number(location?.egg_unit_rmb ?? 50),
     workstationId: workstation?.workstation_id || null,
     workstationLabel: formatDeskLabel(workstation, location, usedBooking),
     missingLocation: !location,

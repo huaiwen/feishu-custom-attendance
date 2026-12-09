@@ -125,6 +125,9 @@ export interface LocationItem {
   coordinateSystem: 'gcj02' | 'wgs84';
   indoorTolerant: boolean;
   color: string;
+  eggUnitRmb?: number;
+  allowedIps?: string;
+  observedSubnets?: Array<{ subnet: string; count: number; lastSeenAt: string }>;
   layout: LocationLayout | null;
   workstationCount: number;
   admins?: Array<{ id: string; name: string }>;
@@ -195,6 +198,11 @@ export interface AttendanceNode {
     accuracy: number | null;
     gpsTolerantUsed: boolean;
     source: string;
+    clientIp?: string;
+    clientSubnet?: string;
+    networkType?: string;
+    networkAnomaly?: boolean;
+    networkAnomalyReason?: string;
     correctionId: string | null;
     note: string;
   } | null;

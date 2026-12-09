@@ -3,6 +3,7 @@ import { withTransaction, writeAuditLog } from '../db/index.mjs';
 import { assert, assertObject, cleanText } from './errors.mjs';
 import { clockParts, timeToMinutes, validDate, enumerateDates, evaluateLocation } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
+import { evaluateNetworkContext, getVoidedSegmentKeys } from './presence.mjs';
 
 export const EGG_UNIT_RMB = 50;
 export const EGG_FULL_HOURS = 8;
@@ -27,13 +28,21 @@ export function effectiveHoursToEggStats(effectiveHours) {
   };
 }
 
-export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {}) {
+export function computeDayEggStats(dayNodes, { date = '', now = new Date(), voidedSegs = null } = {}) {
   const bySeg = new Map();
   let punchedCount = 0;
   for (const n of dayNodes || []) {
     if (n.record?.punchedAt) punchedCount++;
-    if (!bySeg.has(n.segmentIndex)) bySeg.set(n.segmentIndex, { inNode: null, outNode: null });
+    if (!bySeg.has(n.segmentIndex)) {
+      bySeg.set(n.segmentIndex, {
+        inNode: null,
+        outNode: null,
+        eggUnitRmb: Number(n.eggUnitRmb ?? EGG_UNIT_RMB),
+        userId: n.userId || '',
+      });
+    }
     const entry = bySeg.get(n.segmentIndex);
+    if (n.eggUnitRmb !== undefined && n.eggUnitRmb !== null) entry.eggUnitRmb = Number(n.eggUnitRmb);
     if (n.kind === 'in') entry.inNode = n;
     else if (n.kind === 'out') entry.outNode = n;
   }
@@ -43,13 +52,22 @@ export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {
   let completedMs = 0;
   let ongoingMs = 0;
   let pairedSegments = 0;
+  let voidedSegments = 0;
+  const validSegs = [];
 
-  for (const { inNode, outNode } of bySeg.values()) {
+  for (const [segIdx, { inNode, outNode, eggUnitRmb, userId }] of bySeg.entries()) {
+    const isVoided = Boolean(voidedSegs && date && voidedSegs.has(`${userId}:${date}:${segIdx}`));
+    if (isVoided) {
+      voidedSegments++;
+      continue;
+    }
     const inAt = inNode?.record?.punchedAt ? new Date(inNode.record.punchedAt).getTime() : NaN;
     const outAt = outNode?.record?.punchedAt ? new Date(outNode.record.punchedAt).getTime() : NaN;
     if (Number.isFinite(inAt) && Number.isFinite(outAt) && outAt > inAt) {
-      completedMs += (outAt - inAt);
+      const segMs = outAt - inAt;
+      completedMs += segMs;
       pairedSegments++;
+      validSegs.push({ hours: segMs / 3_600_000, unitRmb: Number.isFinite(eggUnitRmb) ? eggUnitRmb : EGG_UNIT_RMB });
     } else if (Number.isFinite(inAt) && !Number.isFinite(outAt) && date && date === todayStr && nowMs > inAt) {
       ongoingMs += Math.min(nowMs - inAt, 12 * 3_600_000);
     }
@@ -58,16 +76,25 @@ export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {
   const HOUR_MS = 3_600_000;
   const rawHours = completedMs / HOUR_MS;
   let effectiveHours = 0;
+  let rewardRmbRaw = 0;
   let tier = 'none';
   if (completedMs >= EGG_FULL_HOURS * HOUR_MS) {
     effectiveHours = EGG_FULL_HOURS;
+    const scale = rawHours > 0 ? EGG_FULL_HOURS / rawHours : 0;
+    for (const s of validSegs) {
+      rewardRmbRaw += ((s.hours * scale) / EGG_FULL_HOURS) * s.unitRmb;
+    }
     tier = 'full';
   } else if (completedMs > EGG_MIN_HOURS_EXCLUSIVE * HOUR_MS) {
     effectiveHours = rawHours;
+    for (const s of validSegs) {
+      rewardRmbRaw += (s.hours / EGG_FULL_HOURS) * s.unitRmb;
+    }
     tier = 'partial';
   }
 
-  const { eggs, eggLabel, eggDecimal, rewardRmb } = effectiveHoursToEggStats(effectiveHours);
+  const eggs = Math.round((effectiveHours / EGG_FULL_HOURS) * 100) / 100;
+  const rewardRmb = Math.round(rewardRmbRaw * 100) / 100;
 
   return {
     date,
@@ -76,12 +103,14 @@ export function computeDayEggStats(dayNodes, { date = '', now = new Date() } = {
     ongoingHours: Math.round((ongoingMs / HOUR_MS) * 100) / 100,
     eggs,
     tier,
-    eggLabel,
-    eggDecimal,
+    eggLabel: formatEggCount(eggs),
+    eggDecimal: eggs,
     rewardRmb,
+    rewardRmbRaw,
     punchedCount,
     totalNodes: (dayNodes || []).length,
     pairedSegments,
+    voidedSegments,
   };
 }
 
@@ -91,21 +120,27 @@ export function buildUserEggSummary(db, user, now = new Date()) {
   const dates = enumerateDates(from, today);
   const ctx = loadScheduleContext(db, [user.id], from, today);
   const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, today);
+  const voidedSegs = getVoidedSegmentKeys(db, [user.id], from, today);
+  const primaryWs = (ctx.workstationsByUser.get(user.id) || []).find(w => w.is_primary) || (ctx.workstationsByUser.get(user.id) || [])[0] || null;
+  const primaryLoc = primaryWs ? ctx.locationsById.get(primaryWs.location_id) : null;
+  const displayUnitRmb = Number(primaryLoc?.egg_unit_rmb ?? EGG_UNIT_RMB);
 
   let totalHours = 0;
   let totalEffectiveHours = 0;
+  let totalRewardRaw = 0;
   let fullDays = 0;
   let partialDays = 0;
-  let todayStats = computeDayEggStats([], { date: today, now });
+  let todayStats = computeDayEggStats([], { date: today, now, voidedSegs });
   const daily = [];
 
   for (const date of dates) {
     const daySchedule = resolveUserDaySchedule(user, date, ctx);
     const dayNodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
-    const stats = computeDayEggStats(dayNodes, { date, now });
+    const stats = computeDayEggStats(dayNodes, { date, now, voidedSegs });
     if (date === today) todayStats = stats;
     totalHours += stats.hours;
     totalEffectiveHours += stats.effectiveHours;
+    totalRewardRaw += stats.rewardRmbRaw;
     if (stats.tier === 'full') fullDays++;
     else if (stats.tier === 'partial') partialDays++;
     if (stats.hours > 0 || stats.eggs > 0) {
@@ -120,20 +155,21 @@ export function buildUserEggSummary(db, user, now = new Date()) {
     }
   }
 
-  const monthEgg = effectiveHoursToEggStats(totalEffectiveHours);
+  const monthEggs = Math.round((totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
+  const monthRewardRmb = Math.round(totalRewardRaw * 100) / 100;
 
   return {
-    unitRmb: EGG_UNIT_RMB,
+    unitRmb: displayUnitRmb,
     today: todayStats,
     month: {
       month: today.slice(0, 7),
       from,
       to: today,
       totalHours: Math.round(totalHours * 100) / 100,
-      eggs: monthEgg.eggs,
-      eggLabel: monthEgg.eggLabel,
-      eggDecimal: monthEgg.eggDecimal,
-      rewardRmb: monthEgg.rewardRmb,
+      eggs: monthEggs,
+      eggLabel: formatEggCount(monthEggs),
+      eggDecimal: monthEggs,
+      rewardRmb: monthRewardRmb,
       fullDays,
       partialDays,
       qualifiedDays: fullDays + partialDays,
@@ -154,9 +190,14 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
 
   const ctx = loadScheduleContext(db, [user.id], from, to);
   const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, to);
+  const voidedSegs = getVoidedSegmentKeys(db, [user.id], from, to);
+  const primaryWs = (ctx.workstationsByUser.get(user.id) || []).find(w => w.is_primary) || (ctx.workstationsByUser.get(user.id) || [])[0] || null;
+  const primaryLoc = primaryWs ? ctx.locationsById.get(primaryWs.location_id) : null;
+  const displayUnitRmb = Number(primaryLoc?.egg_unit_rmb ?? EGG_UNIT_RMB);
 
   let totalHours = 0;
   let totalEffectiveHours = 0;
+  let totalRewardRaw = 0;
   let fullDays = 0;
   let partialDays = 0;
   let normalDays = 0;
@@ -170,7 +211,7 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
   for (const date of dates) {
     const daySchedule = resolveUserDaySchedule(user, date, ctx);
     const dayNodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
-    const egg = computeDayEggStats(dayNodes, { date, now });
+    const egg = computeDayEggStats(dayNodes, { date, now, voidedSegs });
     const dObj = new Date(`${date}T12:00:00Z`);
     const jsDay = dObj.getUTCDay();
     const weekday = jsDay === 0 ? 7 : jsDay;
@@ -233,6 +274,7 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
 
     totalHours += egg.hours;
     totalEffectiveHours += egg.effectiveHours;
+    totalRewardRaw += egg.rewardRmbRaw;
     if (egg.tier === 'full') fullDays++;
     else if (egg.tier === 'partial') partialDays++;
 
@@ -257,7 +299,8 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
     });
   }
 
-  const sumEgg = effectiveHoursToEggStats(totalEffectiveHours);
+  const sumEggs = Math.round((totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
+  const sumRewardRmb = Math.round(totalRewardRaw * 100) / 100;
 
   return {
     month: targetMonth,
@@ -273,12 +316,12 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
       exemptAttendance: Boolean(user.exempt_attendance),
     },
     summary: {
-      unitRmb: EGG_UNIT_RMB,
+      unitRmb: displayUnitRmb,
       totalHours: Math.round(totalHours * 100) / 100,
-      eggs: sumEgg.eggs,
-      eggLabel: sumEgg.eggLabel,
-      eggDecimal: sumEgg.eggDecimal,
-      rewardRmb: sumEgg.rewardRmb,
+      eggs: sumEggs,
+      eggLabel: formatEggCount(sumEggs),
+      eggDecimal: sumEggs,
+      rewardRmb: sumRewardRmb,
       fullDays,
       partialDays,
       qualifiedDays: fullDays + partialDays,
@@ -386,6 +429,7 @@ export function evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsM
         locationName: record?.location_name || seg.locationName || '未绑定地点',
         locationShortName: seg.locationShortName || record?.location_name || '未绑地点',
         locationColor: seg.locationColor || '#245fdf',
+        eggUnitRmb: Number(seg.eggUnitRmb ?? EGG_UNIT_RMB),
         workstationLabel: record?.workstation_label || seg.workstationLabel || '',
         missingLocation: !record && seg.missingLocation,
         status,
@@ -404,6 +448,11 @@ export function evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsM
           accuracy: record.accuracy,
           gpsTolerantUsed: Boolean(record.gps_tolerant_used),
           source: record.source,
+          clientIp: record.client_ip || '',
+          clientSubnet: record.client_subnet || '',
+          networkType: record.network_type || '',
+          networkAnomaly: Boolean(record.network_anomaly),
+          networkAnomalyReason: record.network_anomaly_reason || '',
           correctionId: record.correction_id || null,
           note: record.note || '',
         } : null,
@@ -447,7 +496,7 @@ export function loadRecordsAndCorrections(db, userIds, from, to) {
   return { recordsMap, correctionsMap };
 }
 
-export function submitPunch(db, { userId, date, segmentIndex, kind, locationInput, source = 'feishu', preview = false, now = new Date() }) {
+export function submitPunch(db, { userId, date, segmentIndex, kind, locationInput, source = 'feishu', clientIp = '', networkType = '', preview = false, now = new Date() }) {
   const clock = clockParts(now);
   const targetDate = date || clock.date;
   assert(validDate(targetDate), '日期无效');
@@ -490,6 +539,14 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
       : 'normal';
 
   const geo = evaluateLocation(location, locationInput, now);
+  const net = evaluateNetworkContext(db, {
+    userId: user.id,
+    locationId: location.id,
+    date: targetDate,
+    segmentIndex,
+    clientIp,
+    networkType,
+  });
 
   const record = {
     id: randomUUID(),
@@ -513,6 +570,11 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
     coordinate_system: locationInput.coordinateSystem,
     located_at: locationInput.locatedAt,
     source,
+    client_ip: net.clientIp,
+    client_subnet: net.clientSubnet,
+    network_type: net.networkType,
+    network_anomaly: net.networkAnomaly ? 1 : 0,
+    network_anomaly_reason: net.networkAnomalyReason,
     correction_id: null,
     note: '',
     created_at: now.toISOString(),
@@ -531,15 +593,18 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
         id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
         punched_at, status, location_id, location_name, workstation_label,
         distance, accuracy, gps_tolerant_used, latitude, longitude, coordinate_system, located_at,
-        source, correction_id, note, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source, client_ip, client_subnet, network_type, network_anomaly, network_anomaly_reason,
+        correction_id, note, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       record.id, record.user_id, record.group_id, record.date, record.segment_index, record.kind,
       record.scheduled_start, record.scheduled_end, record.punched_at, record.status,
       record.location_id, record.location_name, record.workstation_label,
       record.distance, record.accuracy, record.gps_tolerant_used,
       record.latitude, record.longitude, record.coordinate_system, record.located_at,
-      record.source, record.correction_id, record.note, record.created_at,
+      record.source, record.client_ip, record.client_subnet, record.network_type,
+      record.network_anomaly, record.network_anomaly_reason,
+      record.correction_id, record.note, record.created_at,
     );
     return { preview: false, record };
   });
@@ -729,6 +794,7 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
   const userIds = users.map(u => u.id);
   const ctx = loadScheduleContext(db, userIds, from, to);
   const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, userIds, from, to);
+  const voidedSegs = getVoidedSegmentKeys(db, userIds, from, to);
 
   const byUserMap = new Map();
   const byLocationMap = new Map();
@@ -754,6 +820,8 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     exemptUsers: 0,
     totalHours: 0,
     totalEffectiveHours: 0,
+    totalRewardRaw: 0,
+    networkAnomalies: 0,
     eggs: 0,
     eggLabel: '0',
     eggDecimal: 0,
@@ -784,11 +852,14 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
       exemptAttendance: Boolean(user.exempt_attendance),
       exemptReason: user.exempt_reason || '',
       primaryLocationName: primaryLoc?.short_name || primaryLoc?.name || '',
+      primaryEggUnitRmb: Number(primaryLoc?.egg_unit_rmb ?? EGG_UNIT_RMB),
       primaryWorkstationLabel: primaryWs ? [primaryLoc?.seat_prefix ? `${primaryLoc.seat_prefix}-${primaryWs.code}` : primaryWs.code, primaryWs.building_room].filter(Boolean).join(' · ') : '',
       ...blankCounts(),
       attendanceRate: null,
       totalHours: 0,
       totalEffectiveHours: 0,
+      totalRewardRaw: 0,
+      networkAnomalies: 0,
       eggs: 0,
       eggLabel: '0',
       eggDecimal: 0,
@@ -802,9 +873,10 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
       const daySchedule = resolveUserDaySchedule(user, date, ctx);
       const dayNodes = evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsMap, now);
       const scopedDayNodes = locationId ? dayNodes.filter(n => n.locationId === locationId) : dayNodes;
-      const dayEgg = computeDayEggStats(scopedDayNodes, { date, now });
+      const dayEgg = computeDayEggStats(scopedDayNodes, { date, now, voidedSegs });
       uSummary.totalHours += dayEgg.hours;
       uSummary.totalEffectiveHours += dayEgg.effectiveHours;
+      uSummary.totalRewardRaw += dayEgg.rewardRmbRaw;
       if (dayEgg.tier === 'full') uSummary.fullDays++;
       else if (dayEgg.tier === 'partial') uSummary.partialDays++;
 
@@ -843,7 +915,11 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
         bump(locBucket);
 
         if (!status || node.status === status) allNodes.push(node);
-        if (['missing', 'late', 'early'].includes(node.status) || isCorrected) {
+        if (node.record?.networkAnomaly) {
+          uSummary.networkAnomalies++;
+          totals.networkAnomalies++;
+        }
+        if (['missing', 'late', 'early'].includes(node.status) || isCorrected || node.record?.networkAnomaly) {
           if (!status || node.status === status) anomalies.push(node);
         }
       }
@@ -853,14 +929,14 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
     uSummary.attendanceRate = finished > 0 ? Math.round(((uSummary.normal + uSummary.late + uSummary.early) / finished) * 1000) / 10 : null;
     uSummary.totalHours = Math.round(uSummary.totalHours * 100) / 100;
     uSummary.qualifiedDays = uSummary.fullDays + uSummary.partialDays;
-    const uEgg = effectiveHoursToEggStats(uSummary.totalEffectiveHours);
-    uSummary.eggs = uEgg.eggs;
-    uSummary.eggLabel = uEgg.eggLabel;
-    uSummary.eggDecimal = uEgg.eggDecimal;
-    uSummary.rewardRmb = uEgg.rewardRmb;
+    uSummary.eggs = Math.round((uSummary.totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
+    uSummary.eggLabel = formatEggCount(uSummary.eggs);
+    uSummary.eggDecimal = uSummary.eggs;
+    uSummary.rewardRmb = Math.round(uSummary.totalRewardRaw * 100) / 100;
 
     totals.totalHours += uSummary.totalHours;
     totals.totalEffectiveHours += uSummary.totalEffectiveHours;
+    totals.totalRewardRaw += uSummary.totalRewardRaw;
     totals.fullDays += uSummary.fullDays;
     totals.partialDays += uSummary.partialDays;
     totals.qualifiedDays += uSummary.qualifiedDays;
@@ -874,11 +950,10 @@ export function buildAttendanceReport(db, users, { from, to, locationId = '', st
   const totalFinished = totals.normal + totals.late + totals.early + totals.missing;
   totals.attendanceRate = totalFinished > 0 ? Math.round(((totals.normal + totals.late + totals.early) / totalFinished) * 1000) / 10 : null;
   totals.totalHours = Math.round(totals.totalHours * 100) / 100;
-  const totalEgg = effectiveHoursToEggStats(totals.totalEffectiveHours);
-  totals.eggs = totalEgg.eggs;
-  totals.eggLabel = totalEgg.eggLabel;
-  totals.eggDecimal = totalEgg.eggDecimal;
-  totals.rewardRmb = totalEgg.rewardRmb;
+  totals.eggs = Math.round((totals.totalEffectiveHours / EGG_FULL_HOURS) * 100) / 100;
+  totals.eggLabel = formatEggCount(totals.eggs);
+  totals.eggDecimal = totals.eggs;
+  totals.rewardRmb = Math.round(totals.totalRewardRaw * 100) / 100;
 
   const priority = { missing: 0, late: 1, early: 2, normal: 3 };
   anomalies.sort((a, b) => b.date.localeCompare(a.date) || (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || a.userName.localeCompare(b.userName, 'zh-CN'));
@@ -986,7 +1061,7 @@ export function formatReportCsv(report) {
   const header = [
     '日期', '姓名', '工号', '身份', '课题组', '指导教师',
     '班次时段', '节点', '基地/地点', '工位编号',
-    '状态', '实际时间', '距中心(米)', '精度(米)', '室内宽容', '来源/备注',
+    '状态', '实际时间', '距中心(米)', '精度(米)', '室内宽容', '网络出口/类型', '网络异常', '来源/备注',
   ];
   const rows = [header];
   for (const n of report.nodes) {
@@ -997,6 +1072,9 @@ export function formatReportCsv(report) {
       || (n.onLeave ? '飞书请假审批通过免签'
         : n.inClass ? `上课中：${(n.courses || []).map(c => `${c.courseName}${c.classroom ? `(${c.classroom})` : ''}`).join('、')}`
           : '');
+    const netLabel = n.record?.clientSubnet
+      ? `${n.record.clientSubnet}${n.record.networkType ? ` (${n.record.networkType})` : ''}`
+      : '';
     rows.push([
       n.date,
       n.userName,
@@ -1013,6 +1091,8 @@ export function formatReportCsv(report) {
       n.record?.distance ?? '',
       n.record?.accuracy ?? '',
       n.record?.gpsTolerantUsed ? '是' : n.record ? '否' : '',
+      netLabel,
+      n.record?.networkAnomaly ? (n.record.networkAnomalyReason || '异常') : n.record ? '正常' : '',
       remark,
     ]);
   }
@@ -1021,9 +1101,9 @@ export function formatReportCsv(report) {
 
 export function formatEggsCsv(report) {
   const header = [
-    '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位',
-    '统计区间', '累计工时(小时)', '满8小时天数(1颗)', '超过2小时按比例天数',
-    '有效得蛋天数', '累计鸡蛋(颗)', '单价(元/颗)', '折合兑换金额(元)',
+    '姓名', '工号', '身份', '课题组', '指导教师', '主基地/工位', '主基地单价(元/颗)',
+    '统计区间', '累计工时(小时)', '网络异常次数', '满8小时天数(1颗)', '超过2小时按比例天数',
+    '有效得灵石天数', '累计灵石(颗)', '折合兑换金额(元)',
   ];
   const rangeLabel = `${report.from} ~ ${report.to}`;
   const rows = [header];
@@ -1035,25 +1115,26 @@ export function formatEggsCsv(report) {
       u.researchGroup,
       u.advisorName,
       [u.primaryLocationName, u.primaryWorkstationLabel].filter(Boolean).join(' · '),
+      u.primaryEggUnitRmb ?? EGG_UNIT_RMB,
       rangeLabel,
       u.totalHours.toFixed(2),
+      u.networkAnomalies || 0,
       u.fullDays,
       u.partialDays,
       u.qualifiedDays,
       u.eggDecimal.toFixed(2),
-      EGG_UNIT_RMB,
       u.rewardRmb.toFixed(2),
     ]);
   }
   rows.push([
-    '合计', '', '', '', '', '',
+    '合计', '', '', '', '', '', '',
     rangeLabel,
     report.totals.totalHours.toFixed(2),
+    report.totals.networkAnomalies || 0,
     report.totals.fullDays,
     report.totals.partialDays,
     report.totals.qualifiedDays,
     report.totals.eggDecimal.toFixed(2),
-    EGG_UNIT_RMB,
     report.totals.rewardRmb.toFixed(2),
   ]);
   return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');

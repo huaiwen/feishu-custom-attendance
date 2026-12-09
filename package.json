@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "签到小助手 v2.0：飞书多基地工位排班、室内GPS定位上线、课表联动免登与每日工时鸡蛋激励结算",
+  "description": "签到小助手 v2.0：飞书多基地工位排班、室内GPS签到、课表联动免签、在位抽查、网络出口核验与灵石激励结算",
   "engines": {
     "node": ">=24"
   },

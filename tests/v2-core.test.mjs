@@ -14,6 +14,9 @@ import {
 import { applyDirectorySync } from '../src/services/feishu-api.mjs';
 import { createReminderService } from '../src/services/reminders.mjs';
 import { createWorkflowService } from '../src/services/workflows.mjs';
+import {
+  evaluateNetworkContext, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck, getVoidedSegmentKeys,
+} from '../src/services/presence.mjs';
 
 const actor = { userId: 'demo-admin', name: '张老师（演示）' };
 
@@ -269,13 +272,13 @@ test('请假审批自动免登 + 未匹配成员审批不再静默丢弃且同�
   assert.equal(sendAttempts, 1);
 });
 
-test('每日累计工时与鸡蛋兑换核算：满8h=1颗(50元)，超过2h等比例换算，不超过2h=0', () => {
-  const makePair = (seg, inTime, outTime) => ([
-    { segmentIndex: seg, kind: 'in', record: { punchedAt: `2026-12-09T${inTime}:00+08:00` } },
-    { segmentIndex: seg, kind: 'out', record: { punchedAt: `2026-12-09T${outTime}:00+08:00` } },
+test('每日累计工时与灵石兑换核算：满8h=1颗，按基地单价加权，超过2h等比例，抽查作废段自动扣除', () => {
+  const makePair = (seg, inTime, outTime, eggUnitRmb = 50) => ([
+    { segmentIndex: seg, kind: 'in', eggUnitRmb, record: { punchedAt: `2026-12-09T${inTime}:00+08:00` } },
+    { segmentIndex: seg, kind: 'out', eggUnitRmb, record: { punchedAt: `2026-12-09T${outTime}:00+08:00` } },
   ]);
 
-  // 8.0h and 9.5h both cap at 1 full egg (¥50)
+  // 8.0h and 9.5h both cap at 1 full stone (¥50)
   const fullDay = computeDayEggStats([...makePair(0, '08:30', '12:30'), ...makePair(1, '14:00', '18:00')], { date: '2026-12-09' });
   assert.equal(fullDay.hours, 8);
   assert.equal(fullDay.eggs, 1);
@@ -287,27 +290,54 @@ test('每日累计工时与鸡蛋兑换核算：满8h=1颗(50元)，超过2h等�
   assert.equal(overDay.eggs, 1);
   assert.equal(overDay.rewardRmb, 50);
 
-  // 6.0h -> 6/8 = 0.75 egg = ¥37.50
+  // Per-base pricing: 4h @ ¥50 (IMU) + 4h @ ¥100 (纪委) = 1.0 stone = ¥75.00
+  const multiBaseDay = computeDayEggStats(
+    [...makePair(0, '08:30', '12:30', 50), ...makePair(1, '14:00', '18:00', 100)],
+    { date: '2026-12-09' },
+  );
+  assert.equal(multiBaseDay.hours, 8);
+  assert.equal(multiBaseDay.eggs, 1);
+  assert.equal(multiBaseDay.rewardRmb, 75);
+
+  // Single high-value base: 4h @ ¥100 = 0.5 stone = ¥50
+  const jwHalfDay = computeDayEggStats(makePair(1, '14:00', '18:00', 100), { date: '2026-12-09' });
+  assert.equal(jwHalfDay.eggs, 0.5);
+  assert.equal(jwHalfDay.rewardRmb, 50);
+
+  // Voided spot-check segment is excluded from Spirit Stones
+  const voidedSet = new Set(['u1:2026-12-09:0']);
+  const afterVoid = computeDayEggStats(
+    [
+      ...makePair(0, '08:30', '12:30', 50).map(n => ({ ...n, userId: 'u1' })),
+      ...makePair(1, '14:00', '18:00', 100).map(n => ({ ...n, userId: 'u1' })),
+    ],
+    { date: '2026-12-09', voidedSegs: voidedSet },
+  );
+  assert.equal(afterVoid.hours, 4);
+  assert.equal(afterVoid.eggs, 0.5);
+  assert.equal(afterVoid.rewardRmb, 50);
+
+  // 6.0h -> 6/8 = 0.75 stone = ¥37.50
   const sixDay = computeDayEggStats([...makePair(0, '09:00', '12:00'), ...makePair(1, '14:30', '17:30')], { date: '2026-12-09' });
   assert.equal(sixDay.hours, 6);
   assert.equal(sixDay.eggs, 0.75);
   assert.equal(sixDay.eggLabel, '0.75');
   assert.equal(sixDay.rewardRmb, 37.5);
 
-  // 4.0h -> 4/8 = 0.5 egg = ¥25.00
+  // 4.0h -> 4/8 = 0.5 stone = ¥25.00
   const fourDay = computeDayEggStats(makePair(1, '14:00', '18:00'), { date: '2026-12-09' });
   assert.equal(fourDay.hours, 4);
   assert.equal(fourDay.eggs, 0.5);
   assert.equal(fourDay.eggLabel, '0.5');
   assert.equal(fourDay.rewardRmb, 25);
 
-  // 2.4h (> 2h) -> 2.4/8 = 0.3 egg = ¥15.00
+  // 2.4h (> 2h) -> 2.4/8 = 0.3 stone = ¥15.00
   const over2Day = computeDayEggStats(makePair(0, '09:00', '11:24'), { date: '2026-12-09' });
   assert.equal(over2Day.hours, 2.4);
   assert.equal(over2Day.eggs, 0.3);
   assert.equal(over2Day.rewardRmb, 15);
 
-  // Exactly 2.0h (<= 2h) -> 0 eggs, ¥0
+  // Exactly 2.0h (<= 2h) -> 0 stones, ¥0
   const exact2Day = computeDayEggStats(makePair(0, '09:00', '11:00'), { date: '2026-12-09' });
   assert.equal(exact2Day.hours, 2);
   assert.equal(exact2Day.eggs, 0);
@@ -317,4 +347,84 @@ test('每日累计工时与鸡蛋兑换核算：满8h=1颗(50元)，超过2h等�
   const sum = effectiveHoursToEggStats(fullDay.effectiveHours + sixDay.effectiveHours + fourDay.effectiveHours);
   assert.equal(sum.eggs, 2.25);
   assert.equal(sum.rewardRmb, 112.5);
+});
+
+test('零硬件网络环境异常判定与在位抽查作废链路', async () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
+  assert.ok(stu);
+
+  // Configure trusted subnet on IMU base
+  db.prepare('UPDATE locations SET allowed_ips = ?, egg_unit_rmb = ? WHERE id = ?').run('202.207.12.0/24', 50, 'loc-imu-cs');
+
+  // Matching trusted subnet + wifi -> clean
+  const cleanNet = evaluateNetworkContext(db, {
+    userId: stu.id,
+    locationId: 'loc-imu-cs',
+    date: '2026-12-10',
+    segmentIndex: 0,
+    clientIp: '202.207.12.88',
+    networkType: 'wifi',
+  });
+  assert.equal(cleanNet.networkAnomaly, false);
+  assert.equal(cleanNet.clientSubnet, '202.207.12.*');
+
+  // Different egress subnet (e.g. cellular or external Wi-Fi) -> flagged as network anomaly
+  const oddNet = evaluateNetworkContext(db, {
+    userId: stu.id,
+    locationId: 'loc-imu-cs',
+    date: '2026-12-10',
+    segmentIndex: 0,
+    clientIp: '111.19.45.77',
+    networkType: '4g',
+  });
+  assert.equal(oddNet.networkAnomaly, true);
+  assert.ok(oddNet.networkAnomalyReason.includes('信任出口网段'));
+
+  // Manual spot check -> GPS + network confirm -> admin void -> reflected in getVoidedSegmentKeys
+  const config = { mode: 'demo', baseUrl: 'http://127.0.0.1:3000' };
+  const triggered = await triggerSpotCheck(db, {
+    config,
+    sendCard: null,
+    actor,
+    user: stu,
+    date: '2026-12-10',
+    segmentIndex: 0,
+    segment: { locationId: 'loc-imu-cs', locationName: '内蒙古大学计算机学院', workstationLabel: 'IMU-A1' },
+    windowMin: 15,
+    triggerMode: 'manual',
+    now: new Date('2026-12-10T10:00:00+08:00'),
+  });
+  assert.equal(triggered.status, 'pending');
+
+  const loc = db.prepare('SELECT latitude, longitude FROM locations WHERE id = ?').get('loc-imu-cs');
+  const confirmed = await confirmSpotCheck(db, {
+    config,
+    updateCard: null,
+    userId: stu.id,
+    spotCheckId: triggered.id,
+    locationPayload: {
+      latitude: loc.latitude,
+      longitude: loc.longitude,
+      accuracy: 15,
+      coordinateSystem: 'gcj02',
+      locatedAt: '2026-12-10T10:03:00+08:00',
+    },
+    clientIp: '202.207.12.88',
+    networkType: 'wifi',
+    now: new Date('2026-12-10T10:03:00+08:00'),
+  });
+  assert.equal(confirmed.status, 'passed');
+  assert.equal(confirmed.networkAnomaly, false);
+
+  const reviewed = reviewSpotCheck(db, {
+    actor,
+    spotCheckId: triggered.id,
+    action: 'voided',
+    note: '现场核实不在工位',
+  });
+  assert.equal(reviewed.status, 'voided');
+
+  const voided = getVoidedSegmentKeys(db, [stu.id], '2026-12-10', '2026-12-10');
+  assert.equal(voided.has(`${stu.id}:2026-12-10:0`), true);
 });

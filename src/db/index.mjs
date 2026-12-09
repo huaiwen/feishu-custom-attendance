@@ -37,9 +37,34 @@ export function openDatabase(dbPath, { mode = 'feishu', seedDemo = mode === 'dem
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
+  ensureMigrations(db);
 
   ensureDefaultData(db, { mode, seedDemo });
   return db;
+}
+
+function ensureColumn(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some(c => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+function ensureMigrations(db) {
+  ensureColumn(db, 'locations', 'egg_unit_rmb', 'REAL NOT NULL DEFAULT 50');
+  ensureColumn(db, 'locations', 'allowed_ips', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'attendance_groups', 'spot_check_prob', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'attendance_groups', 'spot_check_window_min', 'INTEGER NOT NULL DEFAULT 15');
+  ensureColumn(db, 'punch_records', 'client_ip', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'punch_records', 'client_subnet', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'punch_records', 'network_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'punch_records', 'network_anomaly', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'punch_records', 'network_anomaly_reason', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'spot_checks', 'client_ip', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'spot_checks', 'client_subnet', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'spot_checks', 'network_type', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'spot_checks', 'network_anomaly', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'spot_checks', 'network_anomaly_reason', "TEXT NOT NULL DEFAULT ''");
 }
 
 export function withTransaction(db, fn) {

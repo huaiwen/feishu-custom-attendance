@@ -205,6 +205,66 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     assert.equal(calRes.status, 200);
     assert.ok(Array.isArray(calRes.data.days) && calRes.data.days.length >= 28);
     assert.equal(calRes.data.summary.unitRmb, 50);
+
+    // 12. Per-base Spirit Stone pricing, trusted IP subnets, group spot-check settings, and spot-check lifecycle
+    const imuBefore = locs.data.locations.find(l => l.id === 'loc-imu-cs');
+    const patchLocRes = await req('/api/locations/loc-imu-cs', {
+      method: 'PATCH',
+      body: {
+        name: imuBefore.name,
+        shortName: imuBefore.shortName,
+        seatPrefix: imuBefore.seatPrefix,
+        address: imuBefore.address,
+        latitude: imuBefore.latitude,
+        longitude: imuBefore.longitude,
+        radius: imuBefore.radius,
+        coordinateSystem: imuBefore.coordinateSystem,
+        indoorTolerant: imuBefore.indoorTolerant,
+        color: imuBefore.color,
+        eggUnitRmb: 100,
+        allowedIps: '202.207.12.0/24',
+      },
+    });
+    assert.equal(patchLocRes.status, 200);
+    const locsAfterPatch = await req('/api/locations');
+    const imuAfterPatch = locsAfterPatch.data.locations.find(l => l.id === 'loc-imu-cs');
+    assert.equal(imuAfterPatch.eggUnitRmb, 100);
+    assert.equal(imuAfterPatch.allowedIps, '202.207.12.0/24');
+
+    const trigRes = await req('/api/spot-checks/trigger', {
+      method: 'POST',
+      body: { userId: 'demo-stu1', segmentIndex: 0, windowMin: 15 },
+    });
+    assert.equal(trigRes.status, 200);
+    assert.equal(trigRes.data.spotCheck.status, 'pending');
+
+    const confirmRes = await req(`/api/spot-checks/${trigRes.data.spotCheck.id}/confirm`, {
+      method: 'POST',
+      headers: { 'X-Forwarded-For': '202.207.12.66' },
+      body: {
+        userId: 'demo-stu1',
+        latitude: imuAfterPatch.latitude,
+        longitude: imuAfterPatch.longitude,
+        accuracy: 10,
+        coordinateSystem: 'gcj02',
+        locatedAt: new Date().toISOString(),
+        networkType: 'wifi',
+      },
+    });
+    assert.equal(confirmRes.status, 200);
+    assert.equal(confirmRes.data.spotCheck.status, 'passed');
+    assert.equal(confirmRes.data.spotCheck.networkAnomaly, false);
+
+    const reviewRes = await req(`/api/spot-checks/${trigRes.data.spotCheck.id}/review`, {
+      method: 'POST',
+      body: { action: 'excused', note: '测试核验通过' },
+    });
+    assert.equal(reviewRes.status, 200);
+    assert.equal(reviewRes.data.spotCheck.status, 'excused');
+
+    const listScRes = await req('/api/spot-checks');
+    assert.equal(listScRes.status, 200);
+    assert.ok(listScRes.data.spotChecks.some(c => c.id === trigRes.data.spotCheck.id));
   } finally {
     await srv.close();
   }

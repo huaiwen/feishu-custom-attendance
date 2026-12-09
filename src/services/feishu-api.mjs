@@ -137,7 +137,7 @@ export async function getJsapiConfig({ appId, appSecret, url, fetch = globalThis
   const signature = createHash('sha1')
     .update(`jsapi_ticket=${cache.ticket.value}&noncestr=${nonceStr}&timestamp=${timestamp}&url=${url.split('#')[0]}`)
     .digest('hex');
-  return { appId, timestamp, nonceStr, signature, jsApiList: ['getLocation', 'requestAccess'] };
+  return { appId, timestamp, nonceStr, signature, jsApiList: ['getLocation', 'getNetworkType', 'requestAccess'] };
 }
 
 function normalizeFeishuUser(raw, deptNamesMap, fallbackDeptIds = []) {

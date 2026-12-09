@@ -54,6 +54,8 @@ export function UsersPage({ boot, onToast }: Props) {
   const [gName, setGName] = useState('');
   const [gDesc, setGDesc] = useState('');
   const [gClassMode, setGClassMode] = useState('any_overlap');
+  const [gSpotProb, setGSpotProb] = useState(0);
+  const [gSpotWindow, setGSpotWindow] = useState(15);
   const [gAdmins, setGAdmins] = useState<string[]>([]);
 
   const loadAll = async () => {
@@ -215,6 +217,8 @@ export function UsersPage({ boot, onToast }: Props) {
     setGName(g?.name || '');
     setGDesc(g?.description || '');
     setGClassMode(g?.classExemptMode || 'any_overlap');
+    setGSpotProb(Number(g?.spotCheckProb || 0));
+    setGSpotWindow(Number(g?.spotCheckWindowMin || 15));
     setGAdmins(g?.adminIds || []);
   };
 
@@ -222,7 +226,14 @@ export function UsersPage({ boot, onToast }: Props) {
     e.preventDefault();
     setSaving(true);
     try {
-      const payload = { name: gName, description: gDesc, classExemptMode: gClassMode, adminIds: gAdmins };
+      const payload = {
+        name: gName,
+        description: gDesc,
+        classExemptMode: gClassMode,
+        spotCheckProb: Number(gSpotProb),
+        spotCheckWindowMin: Number(gSpotWindow),
+        adminIds: gAdmins,
+      };
       if (groupDrawer?.isNew) {
         await api('/api/groups', payload, 'POST');
         onToast('管理分组已创建', 'success');
@@ -481,6 +492,7 @@ export function UsersPage({ boot, onToast }: Props) {
                   <th>成员人数</th>
                   <th>分组负责人</th>
                   <th>上课中自动免签策略</th>
+                  <th>在位随机抽查</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -497,6 +509,13 @@ export function UsersPage({ boot, onToast }: Props) {
                       <span className="ud-tag teal">
                         {g.classExemptMode === 'any_overlap' ? '上课中自动免签' : g.classExemptMode === 'full_overlap' ? '半天两节都有课才免签' : '仅作工位释放参考'}
                       </span>
+                    </td>
+                    <td>
+                      {Number(g.spotCheckProb || 0) > 0 ? (
+                        <span className="ud-tag blue tabular">{g.spotCheckProb}% · 限{g.spotCheckWindowMin || 15}分</span>
+                      ) : (
+                        <span className="ud-tag neutral">已关闭</span>
+                      )}
                     </td>
                     <td>
                       <button className="ud-btn text sm" onClick={() => openEditGroup(g)}>编辑</button>
@@ -805,6 +824,33 @@ export function UsersPage({ boot, onToast }: Props) {
               <option value="full_overlap">半天两节大课都有课才免签</option>
               <option value="none">课表仅用于共享工位释放，不免签</option>
             </select>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="ud-field">
+              <label className="ud-field-label">随机在位抽查概率（%）</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                className="ud-input tabular"
+                value={gSpotProb}
+                onChange={e => setGSpotProb(Number(e.target.value))}
+                placeholder="0 为关闭，建议 20-50"
+              />
+              <span className="ud-field-hint">0% 为关闭；如设 30%，约 30% 时段中随机发飞书抽查卡片</span>
+            </div>
+            <div className="ud-field">
+              <label className="ud-field-label">抽查响应窗口（分钟）</label>
+              <input
+                type="number"
+                min={5}
+                max={60}
+                className="ud-input tabular"
+                value={gSpotWindow}
+                onChange={e => setGSpotWindow(Number(e.target.value))}
+              />
+              <span className="ud-field-hint">收到抽查后需在此时间内点定位确认</span>
+            </div>
           </div>
           <div className="ud-field">
             <label className="ud-field-label">分组负责人</label>

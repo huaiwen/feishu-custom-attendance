@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS attendance_groups (
   name TEXT NOT NULL UNIQUE,
   description TEXT NOT NULL DEFAULT '',
   class_exempt_mode TEXT NOT NULL DEFAULT 'any_overlap',
+  spot_check_prob INTEGER NOT NULL DEFAULT 0,
+  spot_check_window_min INTEGER NOT NULL DEFAULT 15,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -36,6 +38,8 @@ CREATE TABLE IF NOT EXISTS locations (
   indoor_tolerant INTEGER NOT NULL DEFAULT 1,
   color TEXT NOT NULL DEFAULT '#245fdf',
   layout_json TEXT NOT NULL DEFAULT '',
+  egg_unit_rmb REAL NOT NULL DEFAULT 50,
+  allowed_ips TEXT NOT NULL DEFAULT '',
   archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -221,6 +225,11 @@ CREATE TABLE IF NOT EXISTS punch_records (
   coordinate_system TEXT NOT NULL DEFAULT 'gcj02',
   located_at TEXT,
   source TEXT NOT NULL DEFAULT 'feishu',
+  client_ip TEXT NOT NULL DEFAULT '',
+  client_subnet TEXT NOT NULL DEFAULT '',
+  network_type TEXT NOT NULL DEFAULT '',
+  network_anomaly INTEGER NOT NULL DEFAULT 0,
+  network_anomaly_reason TEXT NOT NULL DEFAULT '',
   correction_id TEXT,
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -357,3 +366,34 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
+
+-- Random or manual in-seat spot checks (Feishu bot card + GPS verification)
+CREATE TABLE IF NOT EXISTS spot_checks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  segment_index INTEGER NOT NULL,
+  location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+  location_name TEXT NOT NULL DEFAULT '',
+  workstation_label TEXT NOT NULL DEFAULT '',
+  trigger_mode TEXT NOT NULL DEFAULT 'auto', -- auto | manual
+  triggered_by TEXT,
+  triggered_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  responded_at TEXT,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | passed | missed | excused | voided
+  distance_meters INTEGER,
+  accuracy_meters INTEGER,
+  client_ip TEXT NOT NULL DEFAULT '',
+  client_subnet TEXT NOT NULL DEFAULT '',
+  network_type TEXT NOT NULL DEFAULT '',
+  network_anomaly INTEGER NOT NULL DEFAULT 0,
+  network_anomaly_reason TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_spot_checks_user_date ON spot_checks(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_spot_checks_status ON spot_checks(status, expires_at);

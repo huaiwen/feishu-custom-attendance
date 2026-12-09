@@ -4,7 +4,7 @@ import {
   ClipboardCheck, BarChart3, CalendarPlus, Settings, MoreHorizontal, LogOut, CheckCircle2,
 } from 'lucide-react';
 import {
-  api, ApiError, acquirePosition, closeFeishuWindow, isFeishuClient,
+  api, ApiError, acquirePosition, acquireNetworkType, closeFeishuWindow, isFeishuClient,
   nativeFeishuLogin, setDemoUserHeader, setPreviewRoleHeader, formatShanghaiTime,
 } from './api/client';
 import type { BootstrapData } from './types';
@@ -80,6 +80,10 @@ export function App() {
         runQuickPunch(hash.slice(6), data);
         return;
       }
+      if (hash.startsWith('spotcheck=')) {
+        setView('checkin');
+        return;
+      }
       const allowed = NAV_ITEMS.filter(n => n.roles.includes(data.session.role)).map(n => n.key);
       if (allowed.includes(hash as ViewKey)) {
         setView(hash as ViewKey);
@@ -122,7 +126,10 @@ export function App() {
         detail: `${info.node.locationName}${info.node.workstationLabel ? ` · ${info.node.workstationLabel}` : ''}\n正在通过飞书获取 GPS 位置…`,
         loading: true,
       });
-      const fix = await acquirePosition(bootData.mode);
+      const [fix, networkType] = await Promise.all([
+        acquirePosition(bootData.mode),
+        acquireNetworkType(),
+      ]);
       const res = await api<{ record: any }>('/api/checkin', {
         reminderKey: key,
         latitude: fix.latitude,
@@ -130,6 +137,7 @@ export function App() {
         accuracy: fix.accuracy,
         coordinateSystem: fix.coordinateSystem,
         locatedAt: new Date(fix.timestamp).toISOString(),
+        networkType,
       });
       setQuickPunchState({
         title: info.node.kind === 'in' ? '签到成功' : '签退成功',

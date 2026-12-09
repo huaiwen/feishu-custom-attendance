@@ -3,6 +3,7 @@ import { assert, assertObject } from './errors.mjs';
 import { clockParts, shanghaiTimestampMs } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from './schedule-engine.mjs';
 import { loadRecordsAndCorrections, evaluateUserDayNodes, buildAttendanceReport, STATUS_LABELS } from './attendance.mjs';
+import { runAutoSpotChecks } from './presence.mjs';
 
 const MINUTE = 60_000;
 const WINDOW = 5 * MINUTE;
@@ -362,6 +363,8 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
           await deliver({ key, userId: mgr.id, openId: mgr.open_id, type: 'digest', card, meta: { date: today, hhmm, issueCount: issues.length } });
         }
       }
+
+      await runAutoSpotChecks(db, { config, sendCard, now: nowDate });
     } finally {
       running = false;
     }

@@ -159,6 +159,29 @@ export interface GeoFix {
   coordinateSystem: 'gcj02' | 'wgs84';
 }
 
+export async function acquireNetworkType(): Promise<string> {
+  try {
+    if (isFeishuClient() && window.tt?.getNetworkType) {
+      return await new Promise<string>(resolve => {
+        const timer = setTimeout(() => resolve(''), 1500);
+        window.tt.getNetworkType({
+          success: (res: any) => {
+            clearTimeout(timer);
+            resolve(String(res?.networkType || '').toLowerCase());
+          },
+          fail: () => {
+            clearTimeout(timer);
+            resolve('');
+          },
+        });
+      });
+    }
+    const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
+    if (conn) return String(conn.type || conn.effectiveType || '').toLowerCase();
+  } catch { /* ignore */ }
+  return '';
+}
+
 export async function acquirePosition(mode: 'feishu' | 'demo'): Promise<GeoFix> {
   if (mode === 'feishu') {
     if (!isFeishuClient()) throw new Error('请在手机飞书工作台中打开应用进行 GPS 签到/签退');

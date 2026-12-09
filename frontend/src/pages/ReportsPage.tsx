@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, ExternalLink, MapPin, Armchair } from 'lucide-react';
+import { Download, ExternalLink, MapPin, Armchair, Gem, Wifi, AlertTriangle } from 'lucide-react';
 import { api, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData, LocationItem } from '../types';
 import { StatusTag } from '../components/StatusTag';
@@ -121,7 +121,7 @@ export function ReportsPage({ boot, onToast }: Props) {
           📅 {isManager ? '个人月历' : '月度日历'}
         </button>
         <button className={`ud-tab ${subTab === 'eggs' ? 'active' : ''}`} onClick={() => setSubTab('eggs')}>
-          🥚 鸡蛋兑换结算（{report?.totals?.eggLabel ?? 0} 颗 · ¥{Number(report?.totals?.rewardRmb || 0).toFixed(0)}）
+          <Gem size={13} style={{ marginRight: 4, verticalAlign: -2 }} />灵石兑换结算（{report?.totals?.eggLabel ?? 0} 颗 · ¥{Number(report?.totals?.rewardRmb || 0).toFixed(0)}）
         </button>
         <button className={`ud-tab ${subTab === 'anomalies' ? 'active' : ''}`} onClick={() => setSubTab('anomalies')}>
           未签到与异常明细（{report?.anomalies?.length ?? 0}）
@@ -194,7 +194,7 @@ export function ReportsPage({ boot, onToast }: Props) {
             {!boot.session.previewing && (
               <>
                 <a className="ud-btn sm primary" href={`/api/reports/eggs.csv?${buildQuery()}`} download>
-                  <Download size={13} />导出鸡蛋结算 CSV
+                  <Download size={13} />导出灵石结算 CSV
                 </a>
                 <a className="ud-btn sm" href={`/api/reports.csv?${buildQuery()}`} download>
                   <Download size={13} />导出明细 CSV
@@ -214,8 +214,10 @@ export function ReportsPage({ boot, onToast }: Props) {
       {report && (
         <div className="ud-kpi-grid">
           <div className="ud-kpi">
-            <div className="ud-kpi-label">🥚 累计鸡蛋 / 折合兑换</div>
-            <div className="ud-kpi-value amber">
+            <div className="ud-kpi-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Gem size={13} color="var(--purple-ink)" />累计灵石 / 折合兑换
+            </div>
+            <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>
               {report.totals.eggLabel} 颗
             </div>
             <div className="ud-kpi-sub tabular">
@@ -258,18 +260,18 @@ export function ReportsPage({ boot, onToast }: Props) {
         ) : subTab === 'eggs' ? (
           <div>
             <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-              <span>核算规则：当日在工位累计满 <strong>8 小时 = 1 颗（¥{report.totals.eggUnitRmb || 50}）</strong>；超过 <strong>2 小时</strong>按时长等比例换算（时长 ÷ 8 × ¥{report.totals.eggUnitRmb || 50}）；不超过 2 小时不计。</span>
+              <span>核算规则：当日在工位累计满 <strong>8 小时 = 1 颗灵石</strong>（按所属基地单价折算）；超过 <strong>2 小时</strong>按时长等比例换算；不超过 2 小时不计。</span>
             </div>
             <div className="ud-table-wrap">
               <table className="ud-table">
                 <thead>
                   <tr>
                     <th>成员 / 身份</th>
-                    <th>主基地与工位</th>
+                    <th>主基地与单价</th>
                     <th>累计工时</th>
                     <th>满 8h（1颗）</th>
                     <th>比例折算（&gt;2h）</th>
-                    <th>累计鸡蛋</th>
+                    <th>累计灵石</th>
                     <th>折合兑换金额</th>
                   </tr>
                 </thead>
@@ -280,20 +282,24 @@ export function ReportsPage({ boot, onToast }: Props) {
                       <tr key={u.userId}>
                         <td>
                           <strong>{u.name}</strong> {u.exemptAttendance && <span className="ud-tag purple">免签</span>}
+                          {u.networkAnomalies > 0 && <span className="ud-tag amber" style={{ marginLeft: 4 }}>网络异常 {u.networkAnomalies}</span>}
                           <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
                             {u.employeeNo || '—'} · {boot.memberTypeLabels[u.memberType] || u.memberType}
                           </div>
                         </td>
                         <td>
-                          <div style={{ fontSize: 12, fontWeight: 500 }}>{u.primaryLocationName || '—'}</div>
+                          <div style={{ fontSize: 12, fontWeight: 500 }}>
+                            {u.primaryLocationName || '—'}
+                            <span className="ud-tag purple tabular" style={{ marginLeft: 6, fontSize: 10 }}>¥{u.primaryEggUnitRmb ?? 50}/颗</span>
+                          </div>
                           <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.primaryWorkstationLabel || ''}</div>
                         </td>
                         <td className="tabular">{u.totalHours.toFixed(1)} h</td>
                         <td className="tabular" style={{ color: u.fullDays ? 'var(--green-ink)' : 'var(--ink-tertiary)', fontWeight: u.fullDays ? 600 : 400 }}>{u.fullDays} 天</td>
-                        <td className="tabular" style={{ color: u.partialDays ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>{u.partialDays} 天</td>
+                        <td className="tabular" style={{ color: u.partialDays ? 'var(--purple-ink)' : 'var(--ink-tertiary)' }}>{u.partialDays} 天</td>
                         <td className="tabular">
-                          <strong style={{ color: u.eggs > 0 ? 'var(--amber-ink)' : 'var(--ink-tertiary)' }}>
-                            🥚 {u.eggLabel} 颗
+                          <strong style={{ color: u.eggs > 0 ? 'var(--purple-ink)' : 'var(--ink-tertiary)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Gem size={12} />{u.eggLabel} 颗
                           </strong>
                         </td>
                         <td className="tabular">
@@ -309,7 +315,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                       <td className="tabular">{report.totals.totalHours.toFixed(1)} h</td>
                       <td className="tabular">{report.totals.fullDays} 天</td>
                       <td className="tabular">{report.totals.partialDays} 天</td>
-                      <td className="tabular" style={{ color: 'var(--amber-ink)' }}>🥚 {report.totals.eggLabel} 颗</td>
+                      <td className="tabular" style={{ color: 'var(--purple-ink)' }}>{report.totals.eggLabel} 颗</td>
                       <td className="tabular" style={{ color: 'var(--green-ink)' }}>¥{Number(report.totals.rewardRmb || 0).toFixed(2)}</td>
                     </tr>
                   )}
@@ -371,6 +377,18 @@ export function ReportsPage({ boot, onToast }: Props) {
                             {n.record.distance !== null && ` · 距中心 ${n.record.distance}m (±${n.record.accuracy}m)`}
                           </div>
                           {n.record.gpsTolerantUsed && <span className="ud-tag teal" style={{ marginTop: 2 }}>室内宽容</span>}
+                          {n.record.clientSubnet && (
+                            <div className="tabular" style={{ fontSize: 11, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                              <Wifi size={11} />{n.record.clientSubnet}{n.record.networkType ? ` · ${n.record.networkType}` : ''}
+                            </div>
+                          )}
+                          {n.record.networkAnomaly && (
+                            <div style={{ marginTop: 3 }}>
+                              <span className="ud-tag amber" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                <AlertTriangle size={11} />网络异常：{n.record.networkAnomalyReason}
+                              </span>
+                            </div>
+                          )}
                           {n.record.note && <div style={{ marginTop: 2 }}>{n.record.note}</div>}
                         </>
                       ) : n.status === 'in_class' ? (
@@ -445,7 +463,7 @@ export function ReportsPage({ boot, onToast }: Props) {
                   <th>主基地与工位</th>
                   <th>导师 / 课题组</th>
                   <th>出勤率</th>
-                  <th>累计工时 / 鸡蛋</th>
+                  <th>累计工时 / 灵石</th>
                   <th>正常 / 晚到 / 提前签退 / 未签到</th>
                   <th>上课中 / 请假 / 补签</th>
                 </tr>
@@ -469,7 +487,10 @@ export function ReportsPage({ boot, onToast }: Props) {
                     </td>
                     <td className="tabular"><strong>{u.attendanceRate !== null ? `${u.attendanceRate}%` : '—'}</strong></td>
                     <td className="tabular">
-                      <div><strong>🥚 {u.eggLabel} 颗</strong> <span style={{ color: 'var(--green-ink)', fontSize: 12 }}>¥{Number(u.rewardRmb || 0).toFixed(0)}</span></div>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <strong style={{ color: 'var(--purple-ink)', display: 'inline-flex', alignItems: 'center', gap: 2 }}><Gem size={12} />{u.eggLabel} 颗</strong>
+                        <span style={{ color: 'var(--green-ink)', fontSize: 12 }}>¥{Number(u.rewardRmb || 0).toFixed(0)}</span>
+                      </div>
                       <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{u.totalHours.toFixed(1)} h</div>
                     </td>
                     <td className="tabular">

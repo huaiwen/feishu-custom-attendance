@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig, PROJECT_ROOT, TIMEZONE } from './config.mjs';
 import { openDatabase, withTransaction, getMeta, writeAuditLog, IMU_CLASS_SLOTS } from './db/index.mjs';
 import { AppError, assert, assertObject, cleanText, cleanNumber, cleanBoolean } from './services/errors.mjs';
-import { clockParts, validDate, addDays } from './services/geo.mjs';
+import { clockParts, validDate, addDays, timeToMinutes } from './services/geo.mjs';
 import {
   resolveSession, isOrgAdmin, isManager, isLocationAdmin, managesGroup, managesLocation, canViewUser,
   requireAuth, requireOrgAdmin, requireManager, requireLocationAdmin, requireManagesGroup, requireManagesLocation,
@@ -34,6 +34,10 @@ import {
 import {
   getReminderPreferences, saveReminderPreferences, buildWidgetPayload, createReminderService,
 } from './services/reminders.mjs';
+import {
+  extractClientIp, getLocationObservedSubnets, getUserPendingSpotChecks,
+  listSpotChecks, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck,
+} from './services/presence.mjs';
 import {
   createFeishuSdkApi, createWorkflowService, approvalLink, workflowLedgerUrl, formatApprovalArchiveFields,
 } from './services/workflows.mjs';
@@ -730,6 +734,9 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
               coordinateSystem: l.coordinate_system,
               indoorTolerant: Boolean(l.indoor_tolerant),
               color: l.color,
+              eggUnitRmb: Number(l.egg_unit_rmb ?? 50),
+              allowedIps: managesLocation(session, l.id) ? (l.allowed_ips || '') : undefined,
+              observedSubnets: managesLocation(session, l.id) ? getLocationObservedSubnets(db, l.id) : undefined,
               layout: parseLayoutJson(l.layout_json),
               workstationCount: wsCounts.get(l.id) || 0,
               admins,
@@ -767,21 +774,26 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const coordinateSystem = body.coordinateSystem === 'wgs84' ? 'wgs84' : 'gcj02';
         const indoorTolerant = cleanBoolean(body.indoorTolerant, '室内GPS宽容', true);
         const color = /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color.toLowerCase() : '#3370ff';
+        const allowedIps = body.allowedIps !== undefined ? cleanText(body.allowedIps, '信任网络出口IP/网段', 500) : undefined;
+        const eggUnitRmb = body.eggUnitRmb !== undefined ? cleanNumber(Number(body.eggUnitRmb), '灵石单价（元/颗）', 0, 1000) : undefined;
         const nowIso = new Date(nowMs).toISOString();
 
         return withTransaction(db, () => {
           if (req.method === 'PATCH') {
-            assert(Boolean(db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(id)), '工作基地不存在', 404);
+            const prev = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(id);
+            assert(Boolean(prev), '工作基地不存在', 404);
+            const nextEggUnit = isOrgAdmin(session) && eggUnitRmb !== undefined ? eggUnitRmb : Number(prev.egg_unit_rmb ?? 50);
+            const nextAllowedIps = allowedIps !== undefined ? allowedIps : (prev.allowed_ips || '');
             db.prepare(`
               UPDATE locations SET name = ?, short_name = ?, seat_prefix = ?, address = ?, latitude = ?, longitude = ?, radius = ?,
-                coordinate_system = ?, indoor_tolerant = ?, color = ?, updated_at = ?
+                coordinate_system = ?, indoor_tolerant = ?, color = ?, egg_unit_rmb = ?, allowed_ips = ?, updated_at = ?
               WHERE id = ?
-            `).run(name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nowIso, id);
+            `).run(name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nextEggUnit, nextAllowedIps, nowIso, id);
           } else {
             db.prepare(`
-              INSERT INTO locations(id, name, short_name, seat_prefix, address, latitude, longitude, radius, coordinate_system, indoor_tolerant, color, layout_json, archived, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?)
-            `).run(id, name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nowIso, nowIso);
+              INSERT INTO locations(id, name, short_name, seat_prefix, address, latitude, longitude, radius, coordinate_system, indoor_tolerant, color, layout_json, egg_unit_rmb, allowed_ips, archived, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, ?, ?)
+            `).run(id, name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, eggUnitRmb ?? 50, allowedIps || '', nowIso, nowIso);
           }
           if (isOrgAdmin(session) && Array.isArray(body.adminIds)) {
             const uniqueAdmins = [...new Set(body.adminIds.filter(Boolean))];
@@ -928,6 +940,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             name: g.name,
             description: g.description,
             classExemptMode: g.class_exempt_mode,
+            spotCheckProb: Number(g.spot_check_prob || 0),
+            spotCheckWindowMin: Number(g.spot_check_window_min || 15),
             memberCount: counts.get(g.id) || 0,
             admins: admins.filter(a => a.group_id === g.id).map(a => ({ id: a.id, name: a.name })),
             adminIds: admins.filter(a => a.group_id === g.id).map(a => a.id),
@@ -942,6 +956,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const name = cleanText(body.name, '分组名称', 80, true);
         const description = cleanText(body.description, '说明', 200);
         const classExemptMode = ['any_overlap', 'full_overlap', 'none'].includes(body.classExemptMode) ? body.classExemptMode : 'any_overlap';
+        const spotCheckProb = body.spotCheckProb !== undefined ? Math.round(cleanNumber(Number(body.spotCheckProb), '随机抽查概率', 0, 100)) : 0;
+        const spotCheckWindowMin = body.spotCheckWindowMin !== undefined ? Math.round(cleanNumber(Number(body.spotCheckWindowMin), '抽查响应窗口（分钟）', 5, 60)) : 15;
         const adminIds = Array.isArray(body.adminIds) ? [...new Set(body.adminIds.filter(Boolean))] : [];
         const id = groupMatch[1] ? decodeURIComponent(groupMatch[1]) : randomUUID();
         const nowIso = new Date(nowMs).toISOString();
@@ -951,11 +967,11 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           assert(!dup, '分组名称已存在', 409);
           if (req.method === 'PATCH') {
             assert(Boolean(db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(id)), '管理分组不存在', 404);
-            db.prepare('UPDATE attendance_groups SET name = ?, description = ?, class_exempt_mode = ?, updated_at = ? WHERE id = ?')
-              .run(name, description, classExemptMode, nowIso, id);
+            db.prepare('UPDATE attendance_groups SET name = ?, description = ?, class_exempt_mode = ?, spot_check_prob = ?, spot_check_window_min = ?, updated_at = ? WHERE id = ?')
+              .run(name, description, classExemptMode, spotCheckProb, spotCheckWindowMin, nowIso, id);
           } else {
-            db.prepare('INSERT INTO attendance_groups(id, name, description, class_exempt_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-              .run(id, name, description, classExemptMode, nowIso, nowIso);
+            db.prepare('INSERT INTO attendance_groups(id, name, description, class_exempt_mode, spot_check_prob, spot_check_window_min, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+              .run(id, name, description, classExemptMode, spotCheckProb, spotCheckWindowMin, nowIso, nowIso);
           }
           db.prepare('DELETE FROM group_admins WHERE group_id = ?').run(id);
           for (const uid of adminIds) {
@@ -1174,6 +1190,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         `).all(user.id, today);
 
         const eggSummary = buildUserEggSummary(db, user, nowDate);
+        const pendingSpotChecks = getUserPendingSpotChecks(db, user.id, nowDate);
 
         return json(200, {
           today,
@@ -1191,6 +1208,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           schedule: daySchedule,
           nodes,
           eggSummary,
+          pendingSpotChecks,
         });
       }
 
@@ -1243,6 +1261,8 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           kind,
           locationInput: body,
           source: config.mode,
+          clientIp: extractClientIp(req),
+          networkType: typeof body.networkType === 'string' ? body.networkType : '',
           preview,
           now: punchNow,
         });
@@ -1250,6 +1270,81 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           void reminders.syncCompletedCard(targetUserId, date, segmentIndex, kind).catch(() => {});
         }
         return json(200, result);
+      }
+
+      // ============ In-Seat Spot Checks ============
+      if (url.pathname === '/api/spot-checks' && req.method === 'GET') {
+        requireAuth(session);
+        const visibleIds = new Set(getVisibleUsers(db, session).map(u => u.id));
+        const checks = listSpotChecks(db, {
+          visibleUserIds: visibleIds,
+          date: url.searchParams.get('date') || '',
+          status: url.searchParams.get('status') || '',
+        });
+        return json(200, { spotChecks: checks });
+      }
+
+      if (url.pathname === '/api/spot-checks/trigger' && req.method === 'POST') {
+        requireManager(session);
+        const body = await readJsonBody(req);
+        const targetUserId = cleanText(body.userId, '成员', 100, true);
+        const target = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(targetUserId);
+        assert(Boolean(target), '成员不存在', 404);
+        if (!isOrgAdmin(session)) requireManagesGroup(db, session, target.group_id);
+        const nowDate = new Date(nowMs);
+        const today = clockParts(nowDate).date;
+        const ctx = loadScheduleContext(db, [target.id], today, today);
+        const daySchedule = resolveUserDaySchedule(target, today, ctx);
+        const segIdx = body.segmentIndex !== undefined
+          ? Number(body.segmentIndex)
+          : (daySchedule.segments.find(s => clockParts(nowDate).minutes <= timeToMinutes(s.end))?.segmentIndex ?? daySchedule.segments[0]?.segmentIndex ?? 0);
+        const seg = daySchedule.segments[segIdx] || daySchedule.segments[0] || null;
+        const windowMin = body.windowMin !== undefined ? Number(body.windowMin) : 15;
+        const sc = await triggerSpotCheck(db, {
+          config,
+          sendCard,
+          actor: session,
+          user: target,
+          date: today,
+          segmentIndex: segIdx,
+          segment: seg,
+          windowMin,
+          triggerMode: 'manual',
+          now: nowDate,
+        });
+        return json(200, { spotCheck: sc });
+      }
+
+      const spotConfirmMatch = url.pathname.match(/^\/api\/spot-checks\/([^/]+)\/confirm$/);
+      if (spotConfirmMatch && req.method === 'POST') {
+        requireAuth(session);
+        const body = await readJsonBody(req);
+        const targetUserId = config.mode === 'demo' && body.userId ? body.userId : session.userId;
+        assert(Boolean(targetUserId), '当前账号未绑定员工档案', 403);
+        const sc = await confirmSpotCheck(db, {
+          config,
+          updateCard,
+          userId: targetUserId,
+          spotCheckId: decodeURIComponent(spotConfirmMatch[1]),
+          locationPayload: body,
+          clientIp: extractClientIp(req),
+          networkType: typeof body.networkType === 'string' ? body.networkType : '',
+          now: new Date(nowMs),
+        });
+        return json(200, { spotCheck: sc });
+      }
+
+      const spotReviewMatch = url.pathname.match(/^\/api\/spot-checks\/([^/]+)\/review$/);
+      if (spotReviewMatch && req.method === 'POST') {
+        requireManager(session);
+        const id = decodeURIComponent(spotReviewMatch[1]);
+        const row = db.prepare('SELECT user_id FROM spot_checks WHERE id = ?').get(id);
+        assert(Boolean(row), '抽查记录不存在', 404);
+        const target = db.prepare('SELECT group_id FROM users WHERE id = ?').get(row.user_id);
+        if (target && !isOrgAdmin(session)) requireManagesGroup(db, session, target.group_id);
+        const body = await readJsonBody(req);
+        const sc = reviewSpotCheck(db, { actor: session, spotCheckId: id, action: body.action, note: body.note });
+        return json(200, { spotCheck: sc });
       }
 
       // ============ Corrections & Manual Admin Fixes ============

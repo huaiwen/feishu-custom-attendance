@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid, Users, Search } from 'lucide-react';
+import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid, Users, Search, Gem } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem } from '../types';
 import { Drawer } from '../components/Drawer';
@@ -29,6 +29,8 @@ export function LocationsPage({ boot, onToast }: Props) {
   const [radius, setRadius] = useState(200);
   const [indoorTolerant, setIndoorTolerant] = useState(true);
   const [color, setColor] = useState('#3370ff');
+  const [eggUnitRmb, setEggUnitRmb] = useState(50);
+  const [allowedIps, setAllowedIps] = useState('');
   const [adminIds, setAdminIds] = useState<string[]>([]);
   const [adminSearch, setAdminSearch] = useState('');
 
@@ -73,6 +75,8 @@ export function LocationsPage({ boot, onToast }: Props) {
     setRadius(loc?.radius ?? 200);
     setIndoorTolerant(loc ? loc.indoorTolerant : true);
     setColor(loc?.color || '#3370ff');
+    setEggUnitRmb(loc?.eggUnitRmb ?? 50);
+    setAllowedIps(loc?.allowedIps || '');
     setAdminIds(loc?.adminIds || []);
     setAdminSearch('');
   };
@@ -90,8 +94,12 @@ export function LocationsPage({ boot, onToast }: Props) {
         coordinateSystem: 'gcj02',
         indoorTolerant,
         color,
+        allowedIps,
       };
-      if (isOrgAdmin) payload.adminIds = adminIds;
+      if (isOrgAdmin) {
+        payload.adminIds = adminIds;
+        payload.eggUnitRmb = Number(eggUnitRmb);
+      }
       if (drawerItem?.isNew) {
         await api('/api/locations', payload, 'POST');
         onToast('工作基地已添加', 'success');
@@ -167,6 +175,7 @@ export function LocationsPage({ boot, onToast }: Props) {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {loc.seatPrefix && <span className="ud-tag purple">前缀 {loc.seatPrefix}</span>}
+                  <span className="ud-tag purple tabular"><Gem size={11} />¥{loc.eggUnitRmb ?? 50}/颗</span>
                   <span className="ud-tag blue tabular">围栏半径 {loc.radius} 米</span>
                   <span className={`ud-tag ${loc.indoorTolerant ? 'green' : 'gray'}`}>
                     <ShieldCheck size={12} />{loc.indoorTolerant ? '室内 GPS 宽容' : '严格围栏'}
@@ -253,15 +262,52 @@ export function LocationsPage({ boot, onToast }: Props) {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: isOrgAdmin ? '1fr 1fr 0.8fr' : '1fr 1fr', gap: 10 }}>
             <div className="ud-field">
               <label className="ud-field-label">有效围栏半径（米）*</label>
               <input type="number" min={10} max={5000} className="ud-input tabular" value={radius} onChange={e => setRadius(Number(e.target.value))} required />
             </div>
+            {isOrgAdmin && (
+              <div className="ud-field">
+                <label className="ud-field-label">灵石单价（元/颗）</label>
+                <input type="number" min={0} max={1000} step="1" className="ud-input tabular" value={eggUnitRmb} onChange={e => setEggUnitRmb(Number(e.target.value))} required />
+              </div>
+            )}
             <div className="ud-field">
               <label className="ud-field-label">标识颜色</label>
               <input type="color" className="ud-input" style={{ height: 36, padding: 3 }} value={color} onChange={e => setColor(e.target.value)} />
             </div>
+          </div>
+
+          <div className="ud-field">
+            <label className="ud-field-label">信任网络出口 IP / 网段（可选，多个用逗号分隔）</label>
+            <input
+              className="ud-input tabular"
+              value={allowedIps}
+              onChange={e => setAllowedIps(e.target.value)}
+              placeholder="如 202.207.* 或具体出口 IP；留空则系统自动学习常用网段"
+            />
+            {drawerItem?.observedSubnets?.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>已观测常见出口：</span>
+                {drawerItem.observedSubnets.map((s: any) => (
+                  <button
+                    key={s.subnet}
+                    type="button"
+                    className="ud-btn sm"
+                    style={{ fontSize: 11, minHeight: 24, padding: '0 8px' }}
+                    onClick={() => {
+                      const existing = allowedIps.split(/[\s,，;；]+/).filter(Boolean);
+                      if (!existing.includes(s.subnet)) {
+                        setAllowedIps([...existing, s.subnet].join(', '));
+                      }
+                    }}
+                  >
+                    + {s.subnet} ({s.count}次)
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', marginBottom: 14 }}>

@@ -12,16 +12,20 @@ interface Props {
 export function WorkflowsPage({ boot, onToast }: Props) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [busyId, setBusyId] = useState('');
   const [overtimeLocs, setOvertimeLocs] = useState<Record<string, string>>({});
 
   const load = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api('/api/workflows');
       setData(res);
     } catch (e: any) {
-      onToast(e.message || '加载审批记录失败', 'error');
+      const msg = e.message || '加载审批记录失败';
+      setLoadError(msg);
+      onToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -68,8 +72,18 @@ export function WorkflowsPage({ boot, onToast }: Props) {
     }
   };
 
-  if (loading || !data) {
+  if (loading && !data) {
     return <div className="ud-card"><div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>正在加载申请记录…</div></div>;
+  }
+  if (!data) {
+    return (
+      <div className="ud-card">
+        <div className="ud-card-body" style={{ textAlign: 'center', padding: 40, color: 'var(--red-ink)', display: 'grid', gap: 12, justifyItems: 'center' }}>
+          <span>{loadError || '加载申请记录失败'}</span>
+          <button type="button" className="ud-btn sm" onClick={load}><RefreshCw size={13} />重新加载</button>
+        </div>
+      </div>
+    );
   }
 
   return (

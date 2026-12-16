@@ -1,7 +1,9 @@
+import { DAY_END, matchCampusLocation } from './campus.mjs';
+import { displayTerms } from './terms.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { writeAuditLog } from '../db/index.mjs';
+import { withTransaction, writeAuditLog, getMeta, setMeta } from '../db/index.mjs';
 import { assert, cleanNumber, cleanText } from './errors.mjs';
-import { clockParts, evaluateLocation, timeToMinutes } from './geo.mjs';
+import { clockParts, evaluateLocation, timeToMinutes, shanghaiTimestampMs } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt } from './schedule-engine.mjs';
 
 export const SPOT_CHECK_BONUS_EGGS = 1;
@@ -75,12 +77,24 @@ export function computeUserTrustProfile(db, userId, now = new Date()) {
 
 // ======================== Network Environment Detection ========================
 
-export function extractClientIp(req) {
-  const xff = req.headers['x-forwarded-for'];
-  const raw = typeof xff === 'string' && xff.trim()
-    ? xff.split(',')[0].trim()
-    : (req.headers['x-real-ip'] || req.socket?.remoteAddress || '');
-  return normalizeIp(raw);
+export function extractClientIp(req, trustedProxyIps = []) {
+  const remote = normalizeIp(req.socket?.remoteAddress || '');
+  const isTrusted = ip => Boolean(
+    ip && (ip === '127.0.0.1' || ip === '::1' || (Array.isArray(trustedProxyIps) && trustedProxyIps.includes(ip))),
+  );
+  if (isTrusted(remote)) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      const parts = xff.split(',').map(s => normalizeIp(s)).filter(Boolean);
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (!isTrusted(parts[i])) return parts[i];
+      }
+      if (parts.length > 0) return parts[0];
+    }
+    const realIp = typeof req.headers['x-real-ip'] === 'string' ? req.headers['x-real-ip'].trim() : '';
+    if (realIp) return normalizeIp(realIp);
+  }
+  return remote;
 }
 
 export function normalizeIp(raw) {
@@ -130,63 +144,72 @@ function ipMatchesRule(ip, rule) {
   return false;
 }
 
-export function evaluateNetworkContext(db, { userId, locationId, date, segmentIndex, clientIp, networkType = '' }) {
+export function evaluateNetworkContext(db, { userId, locationId, date, segmentIndex, clientIp, networkType = '', campus = false }) {
   const ip = normalizeIp(clientIp);
   const subnet = ipToSubnet(ip);
   const netType = String(networkType || '').trim().toLowerCase().slice(0, 20);
-  if (!ip) {
-    return { clientIp: '', clientSubnet: '', networkType: netType, networkAnomaly: false, networkAnomalyReason: '' };
-  }
-
-  const reasons = [];
   const loc = locationId ? db.prepare('SELECT id, name, short_name, allowed_ips FROM locations WHERE id = ?').get(locationId) : null;
-
-  // 1. Explicit per-base trusted IP / subnet prefixes (e.g. "202.207., 10.12.*")
   const allowedRules = String(loc?.allowed_ips || '')
     .split(/[\s,，;；]+/)
     .map(s => s.trim())
     .filter(Boolean);
+  if (!ip) {
+    if (allowedRules.length > 0) {
+      return {
+        clientIp: '',
+        clientSubnet: '',
+        networkType: netType,
+        networkAnomaly: true,
+        networkAnomalyReason: `未获取到客户端网络出口，无法核验${loc?.short_name || displayTerms(db, date).site}信任网段`,
+      };
+    }
+    return { clientIp: '', clientSubnet: '', networkType: netType, networkAnomaly: false, networkAnomalyReason: '' };
+  }
+
+  const reasons = [];
+
+  // 1. Explicit per-base trusted IP / subnet prefixes (e.g. "202.207., 10.12.*")
   if (allowedRules.length > 0) {
     const ok = allowedRules.some(rule => ipMatchesRule(ip, rule));
     if (!ok) {
-      reasons.push(`非${loc?.short_name || '基地'}信任出口网段（当前 ${subnet}）`);
+      reasons.push(`非${loc?.short_name || displayTerms(db, date).site}信任出口网段（当前 ${subnet}）`);
     }
   }
 
   // 2. Compare against same-segment sign-in IP/subnet (catches leaving campus between sign-in and spot-check/sign-out!)
   if (userId && date && segmentIndex !== undefined && segmentIndex !== null) {
     const segIn = db.prepare(`
-      SELECT client_ip, client_subnet, network_type
+      SELECT location_id, client_ip, client_subnet, network_type
       FROM punch_records
       WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = 'in' AND client_subnet != ''
     `).get(userId, date, segmentIndex);
-    if (segIn && segIn.client_subnet && segIn.client_subnet !== subnet) {
+    if (segIn && (!campus || segIn.location_id === locationId) && segIn.client_subnet && segIn.client_subnet !== subnet) {
       reasons.push(`与本段签到出口不同（签到 ${segIn.client_subnet} → 当前 ${subnet}）`);
     }
   }
 
-  // 3. Auto-learned frequent subnet baseline (if no explicit rule matched and at least 3 historical records exist at this base)
+  // 3. Auto-learned frequent subnet baseline (only clean non-anomalous records, require >= 3 hits)
   if (allowedRules.length === 0 && locationId) {
     const baseSubnets = db.prepare(`
       SELECT client_subnet, COUNT(*) AS c
       FROM punch_records
-      WHERE location_id = ? AND client_subnet != ''
+      WHERE location_id = ? AND client_subnet != '' AND network_anomaly = 0
       GROUP BY client_subnet
       ORDER BY c DESC
       LIMIT 5
     `).all(locationId);
     const totalBase = baseSubnets.reduce((sum, r) => sum + Number(r.c || 0), 0);
     if (totalBase >= 3) {
-      const frequent = baseSubnets.filter(r => r.c >= 2 || r.c / totalBase >= 0.25).map(r => r.client_subnet);
+      const frequent = baseSubnets.filter(r => r.c >= 3 || (r.c >= 2 && r.c / totalBase >= 0.35)).map(r => r.client_subnet);
       if (frequent.length > 0 && !frequent.includes(subnet)) {
-        reasons.push(`非常用基地网络（常用 ${frequent[0]}，当前 ${subnet}）`);
+        reasons.push(`非常用${displayTerms(db, date).site}网络（常用 ${frequent[0]}，当前 ${subnet}）`);
       }
     } else if (userId) {
       // Fallback: compare with this user's own historical frequent subnet at this base
       const userSubnets = db.prepare(`
         SELECT client_subnet, COUNT(*) AS c
         FROM punch_records
-        WHERE user_id = ? AND location_id = ? AND client_subnet != ''
+        WHERE user_id = ? AND location_id = ? AND client_subnet != '' AND network_anomaly = 0
         GROUP BY client_subnet
         ORDER BY c DESC
         LIMIT 3
@@ -227,12 +250,17 @@ export function getLocationObservedSubnets(db, locationId) {
 
 function cardLink(config, url) {
   const desktop = config.appId
-    ? `https://applink.feishu.cn/client/web_app/open?appId=${encodeURIComponent(config.appId)}&mode=appCenter&path=${encodeURIComponent(url)}`
+    ? `https://applink.feishu.cn/client/web_app/open?${new URLSearchParams({
+        appId: config.appId,
+        mode: 'appCenter',
+        reload: 'true',
+        lk_target_url: url,
+      })}`
     : url;
   return { type: 'open_url', default_url: url, pc_url: desktop, ios_url: url, android_url: url };
 }
 
-export function buildSpotCheckCard(config, sc) {
+export function buildSpotCheckCard(config, sc, { site = '基地', reward = '灵石' } = {}) {
   const deadline = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
     hour: '2-digit',
@@ -240,23 +268,24 @@ export function buildSpotCheckCard(config, sc) {
     hour12: false,
   }).format(new Date(sc.expires_at));
 
-  const passed = sc.status === 'passed';
-  const missed = sc.status === 'missed' || sc.status === 'voided';
-  const title = passed
-    ? '✨ 签到彩蛋 · 确认在位！'
-    : missed
-      ? '签到彩蛋 · 彩蛋溜走了'
-      : '✨ 签到彩蛋 · 你没溜吧？';
-  const template = passed ? 'green' : missed ? 'orange' : 'purple';
+  const pending = sc.status === 'pending';
+  const label = sc.location_id ? '在位' : '在校';
+  const statuses = {
+    passed: ['确认完成', 'green', sc.distance_meters == null ? '已由负责人复核通过。'
+      : `确认成功，距${site} ${sc.distance_meters} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}。`],
+    missed: ['已截止', 'orange', `截止 ${deadline} 未确认。如有异议，请联系分组负责人。`],
+    voided: ['已复核', 'orange', '经负责人复核，本时段工时已作废。'],
+    excused: ['已复核', 'green', '负责人已标记合理，本时段工时保留，无需再确认。'],
+    pending: [label + '确认', 'purple', `请在 ${deadline} 前${sc.location_id ? '' : '任选一个允许区域'}确认定位，通过后领取 +${SPOT_CHECK_BONUS_EGGS} ${reward}。`],
+  };
+  const [state, template, text] = statuses[sc.status] || ['已结束', 'grey', '本次抽查已结束。'];
+  const title = `✨ 签到彩蛋 · ${state}`;
   const lines = [
     `日期：${sc.date}`,
-    `基地工位：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
-    passed
-      ? `确认在位！距基地 ${sc.distance_meters ?? 0} 米${sc.client_subnet ? ` · 网络 ${sc.client_subnet}` : ''}${Number(sc.bonus_eggs || 0) > 0 ? `\n🎁 顺手领到 +${Number(sc.bonus_eggs)} 灵石` : ''}`
-      : missed
-        ? `截止 ${deadline} 未确认，彩蛋溜走了（若当时临时外出请向组长说明）。`
-        : `在工位认真干活吗？请在 ${deadline} 前点一下定位确认，顺手领 +${SPOT_CHECK_BONUS_EGGS} 灵石！`,
+    `${sc.workstation_label ? site + '工位' : '核验区域'}：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
+    text,
   ];
+  if (Number(sc.bonus_eggs) > 0) lines.push(`🎁 已获得 +${Number(sc.bonus_eggs)} ${reward}`);
 
   const targetUrl = `${config.baseUrl}/#spotcheck=${encodeURIComponent(sc.id)}`;
   return {
@@ -269,9 +298,9 @@ export function buildSpotCheckCard(config, sc) {
       vertical_spacing: '12px',
       elements: [
         { tag: 'div', text: { tag: 'plain_text', content: lines.join('\n') } },
-        ...(!passed && !missed ? [{
+        ...(pending ? [{
           tag: 'button',
-          text: { tag: 'plain_text', content: '我在工位！领彩蛋' },
+          text: { tag: 'plain_text', content: sc.location_id ? '确认在位 · 领彩蛋' : '确认在校 · 领彩蛋' },
           type: 'primary_filled',
           width: 'fill',
           size: 'large',
@@ -282,15 +311,39 @@ export function buildSpotCheckCard(config, sc) {
   };
 }
 
-export function expirePendingSpotChecks(db, now = new Date()) {
+async function updateSpotCard(db, row, { config, updateCard } = {}) {
+  if (config?.mode !== 'feishu' || !row.message_id || !updateCard) return;
+  try {
+    await updateCard({messageId: row.message_id, card: buildSpotCheckCard(config, row, displayTerms(db, row.date))});
+  } catch { /* The status and in-app receipt remain authoritative if the bot is unavailable. */ }
+}
+
+function closeSpotNotification(db, userId, id, nowIso, status) {
+  const passed = status === 'passed';
+  const reviewed = status === 'excused' || status === 'voided';
+  const title = reviewed ? '抽查已复核' : passed ? '抽查确认已完成' : '抽查确认已截止';
+  const body = reviewed ? '分组负责人已处理，请查看复核结果。'
+    : passed ? '本次抽查确认已完成，无需重复操作。' : '确认窗口已结束。如有异议，请联系分组负责人。';
+  db.prepare(`UPDATE notifications SET read_at = COALESCE(read_at, ?), action_label = '', target_view = '',
+      title = ?, body = ?
+    WHERE user_id = ? AND dedup_key = ?`).run(nowIso, title, body,
+      userId, `spot_check:${id}`);
+}
+
+export function expirePendingSpotChecks(db, now = new Date(), { config = null, updateCard = null } = {}) {
   const nowIso = now.toISOString();
   const expired = db.prepare(`
-    SELECT id FROM spot_checks WHERE status = 'pending' AND expires_at <= ?
+    SELECT * FROM spot_checks WHERE status = 'pending' AND expires_at <= ?
   `).all(nowIso);
   if (expired.length === 0) return 0;
   db.prepare(`
     UPDATE spot_checks SET status = 'missed', updated_at = ? WHERE status = 'pending' AND expires_at <= ?
   `).run(nowIso, nowIso);
+  for (const row of expired) {
+    closeSpotNotification(db, row.user_id, row.id, nowIso, 'missed');
+    db.prepare('DELETE FROM kv_meta WHERE key=?').run('spot-areas:' + row.id);
+  }
+  for (const row of expired) void updateSpotCard(db, { ...row, status: 'missed' }, { config, updateCard });
   return expired.length;
 }
 
@@ -309,8 +362,8 @@ export function getVoidedSegmentKeys(db, userIds, from, to) {
   return set;
 }
 
-export function getUserPendingSpotChecks(db, userId, now = new Date()) {
-  expirePendingSpotChecks(db, now);
+export function getUserPendingSpotChecks(db, userId, now = new Date(), delivery) {
+  expirePendingSpotChecks(db, now, delivery);
   return db.prepare(`
     SELECT * FROM spot_checks
     WHERE user_id = ? AND status = 'pending' AND expires_at > ?
@@ -327,6 +380,7 @@ export function formatSpotCheckRow(row, userName = '') {
     date: row.date,
     segmentIndex: row.segment_index,
     locationId: row.location_id,
+    campusArea: !row.location_id && row.status === 'pending',
     locationName: row.location_name,
     workstationLabel: row.workstation_label,
     triggerMode: row.trigger_mode,
@@ -347,45 +401,94 @@ export function formatSpotCheckRow(row, userName = '') {
   };
 }
 
-export function listSpotChecks(db, { visibleUserIds, date = '', status = '', limit = 150 }) {
-  expirePendingSpotChecks(db, new Date());
+export function listSpotChecks(db, { visibleUserIds, date = '', status = '', limit = 150 }, delivery) {
+  expirePendingSpotChecks(db, new Date(), delivery);
+  const visibleArr = visibleUserIds ? [...visibleUserIds] : null;
+  if (visibleArr && visibleArr.length === 0) return [];
+  const userClause = visibleArr ? `AND sc.user_id IN (${visibleArr.map(() => '?').join(',')})` : '';
   const rows = db.prepare(`
     SELECT sc.*, u.name AS user_name, u.employee_no
     FROM spot_checks sc
     JOIN users u ON u.id = sc.user_id
     WHERE 1=1
+      ${userClause}
       ${date ? 'AND sc.date = ?' : ''}
       ${status ? 'AND sc.status = ?' : ''}
     ORDER BY sc.triggered_at DESC
     LIMIT ?
   `).all(
+    ...(visibleArr || []),
     ...(date ? [date] : []),
     ...(status ? [status] : []),
     limit,
   );
-  return rows
-    .filter(r => !visibleUserIds || visibleUserIds.has(r.user_id))
-    .map(r => formatSpotCheckRow(r));
+  return rows.map(r => formatSpotCheckRow(r));
 }
 
 export async function triggerSpotCheck(db, { config, sendCard, actor = null, user, date, segmentIndex, segment, windowMin = 15, triggerMode = 'manual', now = new Date() }) {
+  const campus = segment?.locationMode === 'campus';
+  const minutes = cleanNumber(Number(windowMin || 15), '抽查响应时间', 5, 60);
+  if (config.mode === 'feishu' && (!sendCard || !user.open_id || user.app_reachable === 'out_of_scope' || user.feishu_status !== 'active')) {
+    if (triggerMode === 'auto') return null;
+    if (campus) assert(false, '该成员当前无法接收飞书抽查通知，请先确认应用可用范围', 409);
+  }
+  if (campus) {
+    const clock = clockParts(now);
+    const punches = db.prepare('SELECT kind FROM punch_records WHERE user_id=? AND date=? AND segment_index=?')
+      .all(user.id, date, segmentIndex);
+    const until = now.getTime() + minutes * 60_000;
+    const overlaps = (from, end) => from < until && end > now.getTime();
+    const leaves = loadScheduleContext(db, [user.id], date, date).leavesByUser.get(user.id) || [];
+    const busy = leaves.some(l => overlaps(l.startMs, l.endMs))
+      || segment.courses?.some(c => overlaps(shanghaiTimestampMs(date, c.start), shanghaiTimestampMs(date, c.end)));
+    const available = !busy && !segment.missingLocation && !segment.inClassExempt && !segment.inOnLeave && !segment.outOnLeave
+      && date === clock.date && segmentIndex === segment.segmentIndex
+      && clock.minutes >= timeToMinutes(segment.start) && clock.minutes < DAY_END
+      && until <= shanghaiTimestampMs(date, segment.end)
+      && punches.some(p => p.kind === 'in') && !punches.some(p => p.kind === 'out');
+    if (!available && triggerMode === 'auto') return null;
+    assert(available, '校内日班只在已签到、未签退的学习时段抽查，需留足响应时间，免签时段和晚上不抽查', 409);
+  } else if (segment) {
+    // 非校内日班也校验免签、请假/上课重叠（自动抽查静默跳过，手动抽查拦截免签/请假）
+    const until = now.getTime() + minutes * 60_000;
+    const overlaps = (from, end) => from < until && end > now.getTime();
+    const leaves = loadScheduleContext(db, [user.id], date, date).leavesByUser.get(user.id) || [];
+    const onLeaveOrClass = segment.inClassExempt || segment.inOnLeave || segment.outOnLeave
+      || leaves.some(l => overlaps(l.startMs, l.endMs));
+    if (onLeaveOrClass) {
+      if (triggerMode === 'auto') return null;
+      assert(false, '该成员当前时段处于请假或上课免签中，无需抽查', 409);
+    }
+  }
   const existing = db.prepare(`
-    SELECT id FROM spot_checks WHERE user_id = ? AND date = ? AND segment_index = ? AND status IN ('pending', 'passed')
+    SELECT id FROM spot_checks WHERE user_id = ? AND date = ? AND segment_index = ?
+      AND (status IN ('pending', 'passed') OR (status = 'excused' AND bonus_eggs > 0))
   `).get(user.id, date, segmentIndex);
   if (existing && triggerMode === 'auto') return null;
   assert(!existing, '该成员本时段已有进行中或已通过的在位抽查', 409);
 
+  const resolvedLocId = segment?.locationId || db.prepare(`
+    SELECT w.location_id FROM workstation_assignments a
+    JOIN workstations w ON w.id = a.workstation_id AND w.active = 1
+    JOIN locations l ON l.id = w.location_id AND l.archived = 0
+    WHERE a.user_id = ?
+    ORDER BY a.is_primary DESC, a.created_at ASC LIMIT 1
+  `).get(user.id)?.location_id || null;
+  const resolvedLoc = segment?.campusArea ? { id: null, name: segment.locationName } : resolvedLocId ? db.prepare('SELECT id, name FROM locations WHERE id = ? AND archived = 0').get(resolvedLocId) : null;
+  if (!resolvedLoc && triggerMode === 'auto') return null;
+  assert(Boolean(resolvedLoc), `该成员尚未绑定工作${displayTerms(db, date).site}，无法发起定位在位抽查`, 409);
+
   const id = randomUUID();
   const nowIso = now.toISOString();
-  const expiresAt = new Date(now.getTime() + cleanNumber(Number(windowMin || 15), '抽查响应时间', 5, 60) * 60_000).toISOString();
+  const expiresAt = new Date(now.getTime() + minutes * 60_000).toISOString();
 
   const row = {
     id,
     user_id: user.id,
     date,
     segment_index: segmentIndex,
-    location_id: segment?.locationId || null,
-    location_name: segment?.locationName || '工作基地',
+    location_id: resolvedLoc.id,
+    location_name: segment?.locationName || resolvedLoc.name || displayTerms(db, date).site,
     workstation_label: segment?.workstationLabel || '',
     trigger_mode: triggerMode,
     triggered_by: actor?.userId || null,
@@ -396,7 +499,9 @@ export async function triggerSpotCheck(db, { config, sendCard, actor = null, use
     note: '',
   };
 
-  db.prepare(`
+  withTransaction(db, () => {
+    if (segment?.campusArea) setMeta(db, 'spot-areas:' + id, segment.locationIds);
+    db.prepare(`
     INSERT INTO spot_checks(
       id, user_id, date, segment_index, location_id, location_name, workstation_label,
       trigger_mode, triggered_by, triggered_at, expires_at, status, message_id, note, created_at, updated_at
@@ -404,16 +509,34 @@ export async function triggerSpotCheck(db, { config, sendCard, actor = null, use
   `).run(
     row.id, row.user_id, row.date, row.segment_index, row.location_id, row.location_name, row.workstation_label,
     row.trigger_mode, row.triggered_by, row.triggered_at, row.expires_at, nowIso, nowIso,
-  );
+    );
+  });
 
   if (config.mode === 'feishu' && sendCard && user.open_id && user.app_reachable !== 'out_of_scope') {
     try {
-      const card = buildSpotCheckCard(config, row);
+      const card = buildSpotCheckCard(config, row, displayTerms(db, row.date));
       const sent = await sendCard({ openId: user.open_id, card });
-      if (sent?.messageId) {
-        db.prepare('UPDATE spot_checks SET message_id = ? WHERE id = ?').run(sent.messageId, id);
+      const msgId = typeof sent === 'string' ? sent : sent?.messageId;
+      if (msgId) {
+        db.prepare('UPDATE spot_checks SET message_id = ? WHERE id = ?').run(msgId, id);
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      // 仅删除仍为 pending 的记录，避免误删用户在网络超时期间已确认通过的抽查
+      const delInfo = db.prepare("DELETE FROM spot_checks WHERE id = ? AND status = 'pending'").run(id);
+      if (delInfo.changes > 0) {
+        db.prepare('DELETE FROM kv_meta WHERE key=?').run('spot-areas:' + id);
+      }
+      const code = err?.feishuCode ? String(err.feishuCode) : (err?.message?.match(/错误码 (\d+)/)?.[1] || '');
+      if (code === '230013') {
+        db.prepare("UPDATE users SET app_reachable = 'out_of_scope' WHERE id = ?").run(user.id);
+      }
+      if (delInfo.changes === 0) {
+        const survived = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(id);
+        if (survived) return formatSpotCheckRow(survived);
+      }
+      if (triggerMode === 'auto') return null;
+      assert(false, code === '230013' ? '该成员不在飞书应用可用范围内（230013），无法发送抽查通知' : '飞书抽查通知发送失败，请稍后重试', 502);
+    }
   }
 
   writeAuditLog(db, {
@@ -425,31 +548,66 @@ export async function triggerSpotCheck(db, { config, sendCard, actor = null, use
     summary: `${triggerMode === 'auto' ? '随机' : '手动'}发起在位抽查：${user.name}（${row.location_name}）`,
   });
 
+  const deadlineText = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(expiresAt));
+  const checkLabel = segment?.campusArea ? '在校' : '在位';
+  db.prepare(`
+    INSERT INTO notifications(id, user_id, category, title, body, action_label, target_view, tone, actor_name, dedup_key, created_at)
+    VALUES (?, ?, 'spot_check', ?, ?, ?, 'checkin', 'purple', ?, ?, ?)
+  `).run(
+    randomUUID(),
+    user.id,
+    `✨ 签到彩蛋 · ${checkLabel}确认`,
+    `${row.workstation_label ? displayTerms(db, date).site + '工位' : '核验区域'}：${row.location_name}${row.workstation_label ? `（${row.workstation_label}）` : ''}\n请在 ${deadlineText} 前完成${checkLabel}确认，通过即可领取 +${SPOT_CHECK_BONUS_EGGS} ${displayTerms(db, date).reward}彩蛋。`,
+    `立即确认${checkLabel}`,
+    actor?.name || '系统随机抽查',
+    `spot_check:${id}`,
+    nowIso,
+  );
+
   return formatSpotCheckRow(db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(id), user.name);
 }
 
 export async function confirmSpotCheck(db, { config, updateCard, userId, spotCheckId, locationPayload, clientIp = '', networkType = '', now = new Date() }) {
-  expirePendingSpotChecks(db, now);
-  const sc = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
-  assert(Boolean(sc), '抽查记录不存在', 404);
-  assert(sc.user_id === userId, '只能确认本人的在位抽查', 403);
-  if (sc.status === 'passed') return formatSpotCheckRow(sc);
-  assert(sc.status === 'pending', '本次在位抽查已超时或已处理', 409);
+  expirePendingSpotChecks(db, now, { config, updateCard });
+  const initial = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
+  assert(Boolean(initial), '抽查记录不存在', 404);
+  assert(initial.user_id === userId, '只能确认本人的在位抽查', 403);
+  if (initial.status === 'passed') return formatSpotCheckRow(initial);
+  assert(initial.status === 'pending', '本次在位抽查已超时或已处理', 409);
 
-  const loc = sc.location_id ? db.prepare('SELECT * FROM locations WHERE id = ?').get(sc.location_id) : null;
-  let distance = 0;
-  let accuracy = Math.round(Number(locationPayload?.accuracy || 0));
-  if (loc) {
-    const geo = evaluateLocation(loc, locationPayload, now);
-    distance = geo.distance;
-    accuracy = geo.accuracy;
+  const areas = getMeta(db, 'spot-areas:' + spotCheckId);
+  let loc = initial.location_id ? db.prepare('SELECT * FROM locations WHERE id = ?').get(initial.location_id) : null;
+  if (!areas && !loc) {
+    const ws = db.prepare(`
+      SELECT w.location_id FROM workstation_assignments a
+      JOIN workstations w ON w.id = a.workstation_id AND w.active = 1
+      WHERE a.user_id = ?
+      ORDER BY a.is_primary DESC, a.created_at ASC LIMIT 1
+    `).get(userId);
+    if (ws?.location_id) loc = db.prepare('SELECT * FROM locations WHERE id = ?').get(ws.location_id);
   }
+  let geo;
+  if (areas) {
+    const lookup = db.prepare('SELECT * FROM locations WHERE id = ? AND archived=0');
+    ({ location: loc, geo } = matchCampusLocation(areas.map(id => lookup.get(id)), locationPayload, now));
+  } else {
+    assert(loc && !loc.archived, '抽查未关联有效地点，无法完成定位核验，请联系管理员', 409);
+    geo = evaluateLocation(loc, locationPayload, now);
+  }
+  const distance = geo.distance;
+  const accuracy = geo.accuracy;
 
   const net = evaluateNetworkContext(db, {
     userId,
-    locationId: sc.location_id,
-    date: sc.date,
-    segmentIndex: sc.segment_index,
+    locationId: loc.id,
+    campus: Boolean(areas),
+    date: initial.date,
+    segmentIndex: initial.segment_index,
     clientIp,
     networkType,
   });
@@ -457,51 +615,72 @@ export async function confirmSpotCheck(db, { config, updateCard, userId, spotChe
   const nowIso = now.toISOString();
   const bonusEggs = net.networkAnomaly ? 0 : SPOT_CHECK_BONUS_EGGS;
 
-  if (!net.networkAnomaly) {
-    db.prepare('UPDATE users SET spot_pass_streak = spot_pass_streak + 1, updated_at = ? WHERE id = ?')
-      .run(nowIso, userId);
-  }
+  const updated = withTransaction(db, () => {
+    const sc = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
+    assert(Boolean(sc), '抽查记录不存在', 404);
+    if (sc.status === 'passed') return sc;
+    assert(sc.status === 'pending', '本次在位抽查已超时或已处理', 409);
+    assert(sc.expires_at > nowIso, '本次在位抽查已超时，请联系管理员说明情况', 409);
 
-  db.prepare(`
-    UPDATE spot_checks
-    SET status = 'passed', responded_at = ?, distance_meters = ?, accuracy_meters = ?,
-        client_ip = ?, client_subnet = ?, network_type = ?, network_anomaly = ?, network_anomaly_reason = ?,
-        bonus_eggs = ?, coupon_awarded = 0, updated_at = ?
-    WHERE id = ?
-  `).run(
-    nowIso, distance, accuracy,
-    net.clientIp, net.clientSubnet, net.networkType, net.networkAnomaly ? 1 : 0, net.networkAnomalyReason,
-    bonusEggs, nowIso, spotCheckId,
-  );
+    if (!net.networkAnomaly) {
+      db.prepare('UPDATE users SET spot_pass_streak = spot_pass_streak + 1, updated_at = ? WHERE id = ?')
+        .run(nowIso, userId);
+    }
 
-  const updated = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
-  if (config.mode === 'feishu' && updateCard && updated.message_id) {
-    try {
-      await updateCard({ messageId: updated.message_id, card: buildSpotCheckCard(config, updated) });
-    } catch { /* ignore */ }
-  }
+    db.prepare(`
+      UPDATE spot_checks
+      SET status = 'passed', responded_at = ?, distance_meters = ?, accuracy_meters = ?, location_id = ?, location_name = ?,
+          client_ip = ?, client_subnet = ?, network_type = ?, network_anomaly = ?, network_anomaly_reason = ?,
+          bonus_eggs = ?, coupon_awarded = 0, updated_at = ?
+      WHERE id = ?
+    `).run(
+      nowIso, distance, accuracy, loc.id, loc.name,
+      net.clientIp, net.clientSubnet, net.networkType, net.networkAnomaly ? 1 : 0, net.networkAnomalyReason,
+      bonusEggs, nowIso, spotCheckId,
+    );
+    db.prepare('DELETE FROM kv_meta WHERE key=?').run('spot-areas:' + spotCheckId);
+    closeSpotNotification(db, userId, spotCheckId, nowIso, 'passed');
+    return db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
+  });
+
+  await updateSpotCard(db, updated, { config, updateCard });
   return formatSpotCheckRow(updated);
 }
 
-export function reviewSpotCheck(db, { actor, spotCheckId, action, note = '' }) {
+export function reviewSpotCheck(db, { actor, spotCheckId, action, note = '' }, delivery) {
   assert(['excused', 'voided', 'passed'].includes(action), '无效的抽查处理状态');
-  const sc = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
-  assert(Boolean(sc), '抽查记录不存在', 404);
   const cleanNote = cleanText(note, '处理说明', 200);
   const nowIso = new Date().toISOString();
-  db.prepare('UPDATE spot_checks SET status = ?, bonus_eggs = CASE WHEN ? = \'voided\' THEN 0 ELSE bonus_eggs END, note = ?, updated_at = ? WHERE id = ?')
-    .run(action, action, cleanNote, nowIso, spotCheckId);
+  const updated = withTransaction(db, () => {
+    const sc = db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
+    assert(Boolean(sc), '抽查记录不存在', 404);
+    const paid = db.prepare("SELECT id FROM spirit_withdrawals WHERE user_id = ? AND month = ? AND status = 'paid'")
+      .get(sc.user_id, sc.date.slice(0, 7));
+    assert(!paid, '该月奖励已发放封账，不能再修改抽查结论', 409);
+    db.prepare(`
+      UPDATE spot_checks
+      SET status = ?,
+          bonus_eggs = CASE WHEN ? IN ('voided', 'excused') THEN 0 ELSE bonus_eggs END,
+          note = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(action, action, cleanNote, nowIso, spotCheckId);
 
-  const actionLabel = action === 'voided' ? '确认不在位（作废本段工时）' : action === 'excused' ? '标记合理（免扣工时）' : '人工标记通过';
-  writeAuditLog(db, {
-    actorId: actor.userId,
-    actorName: actor.name,
-    action: `spot_check.${action}`,
-    targetType: 'spot_check',
-    targetId: spotCheckId,
-    summary: `在位抽查复核：${actionLabel}${cleanNote ? ` · ${cleanNote}` : ''}`,
+    db.prepare('DELETE FROM kv_meta WHERE key=?').run('spot-areas:' + spotCheckId);
+    closeSpotNotification(db, sc.user_id, spotCheckId, nowIso, action);
+    const actionLabel = action === 'voided' ? '确认不在位（作废本段工时）' : action === 'excused' ? '标记合理（免扣工时）' : '人工标记通过';
+    writeAuditLog(db, {
+      actorId: actor.userId,
+      actorName: actor.name,
+      action: `spot_check.${action}`,
+      targetType: 'spot_check',
+      targetId: spotCheckId,
+      summary: `在位抽查复核：${actionLabel}${cleanNote ? ` · ${cleanNote}` : ''}`,
+    });
+    return db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId);
   });
-  return formatSpotCheckRow(db.prepare('SELECT * FROM spot_checks WHERE id = ?').get(spotCheckId));
+  void updateSpotCard(db, updated, delivery);
+  return formatSpotCheckRow(updated);
 }
 
 function deterministicUnit(seed) {
@@ -509,20 +688,17 @@ function deterministicUnit(seed) {
   return buf.readUInt32BE(0) / 0x100000000;
 }
 
-export async function runAutoSpotChecks(db, { config, sendCard, now = new Date() }) {
-  expirePendingSpotChecks(db, now);
+export async function runAutoSpotChecks(db, { config, sendCard, updateCard = null, now = new Date() }) {
+  expirePendingSpotChecks(db, now, { config, updateCard });
   const clock = clockParts(now);
   const today = clock.date;
 
-  const groups = db.prepare('SELECT * FROM attendance_groups WHERE spot_check_prob > 0').all();
-  if (groups.length === 0) return { triggered: 0 };
-
+  const groups = db.prepare('SELECT * FROM attendance_groups').all();
   const groupMap = new Map(groups.map(g => [g.id, g]));
-  const groupIds = [...groupMap.keys()];
-  const placeholders = groupIds.map(() => '?').join(',');
-  const users = db.prepare(`
-    SELECT * FROM users WHERE active = 1 AND exempt_attendance = 0 AND group_id IN (${placeholders})
-  `).all(...groupIds);
+  // Personal day rules can include members without a group. Only load today's
+  // signed-in candidates, including groups that use the day rule probability.
+  const users = db.prepare(`SELECT DISTINCT u.* FROM users u JOIN punch_records p ON p.user_id=u.id
+    WHERE p.date=? AND p.kind='in' AND u.active=1 AND u.exempt_attendance=0`).all(today);
   if (users.length === 0) return { triggered: 0 };
 
   const userIds = users.map(u => u.id);
@@ -540,12 +716,12 @@ export async function runAutoSpotChecks(db, { config, sendCard, now = new Date()
   for (const user of users) {
     if (isEffectivelyExempt(user, groupMap)) continue;
     const grp = groupMap.get(user.group_id);
-    if (!grp) continue;
     const daySchedule = resolveUserDaySchedule(user, today, ctx);
     if (daySchedule.isRestDay || daySchedule.exempt) continue;
 
-    const trust = computeUserTrustProfile(db, user.id, now);
-    const effectiveProb = grp.spot_check_prob > 0
+    const trust = daySchedule.segments.some(s => s.locationMode !== 'campus')
+      ? computeUserTrustProfile(db, user.id, now) : null;
+    const effectiveProb = trust && grp?.spot_check_prob > 0
       ? Math.min(95, Math.max(5, Math.round(grp.spot_check_prob * trust.multiplier)))
       : 0;
 
@@ -556,11 +732,12 @@ export async function runAutoSpotChecks(db, { config, sendCard, now = new Date()
       if (!inRec || outRec) continue;
 
       const startMin = Math.max(timeToMinutes(seg.start), clockParts(new Date(inRec.punched_at)).minutes) + 20;
-      const endMin = timeToMinutes(seg.end) - 20;
+      const windowMin = grp?.spot_check_window_min || 15;
+      const endMin = timeToMinutes(seg.end) - Math.max(20, windowMin + 1);
       if (endMin <= startMin) continue;
 
       const probRoll = deterministicUnit(`spot-prob:${user.id}:${today}:${seg.segmentIndex}`) * 100;
-      if (probRoll >= effectiveProb) continue;
+      if (probRoll >= (seg.campusSpotProb ?? effectiveProb)) continue;
 
       const minuteRoll = deterministicUnit(`spot-min:${user.id}:${today}:${seg.segmentIndex}`);
       const targetMin = Math.floor(startMin + minuteRoll * (endMin - startMin));
@@ -572,7 +749,7 @@ export async function runAutoSpotChecks(db, { config, sendCard, now = new Date()
           date: today,
           segmentIndex: seg.segmentIndex,
           segment: seg,
-          windowMin: grp.spot_check_window_min || 15,
+          windowMin,
           triggerMode: 'auto',
           now,
         });

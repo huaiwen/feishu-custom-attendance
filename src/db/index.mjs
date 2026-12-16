@@ -39,6 +39,18 @@ export function openDatabase(dbPath, { mode = 'feishu', seedDemo = mode === 'dem
   db.exec(SCHEMA_SQL);
   ensureMigrations(db);
 
+  // Copy on price change, including pre-upgrade punches. No backfill, persistent
+  // schema change or startup write. The same transaction protects the old rate.
+  db.exec(`
+    CREATE TEMP TRIGGER preserve_punch_rate BEFORE UPDATE OF egg_unit_rmb ON main.locations
+    WHEN OLD.egg_unit_rmb IS NOT NEW.egg_unit_rmb
+    BEGIN
+      INSERT OR IGNORE INTO kv_meta(key, value, updated_at)
+      SELECT 'punch_rate:' || id, CAST(OLD.egg_unit_rmb AS TEXT), strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      FROM punch_records WHERE location_id = OLD.id;
+    END;
+  `);
+
   ensureDefaultData(db, { mode, seedDemo });
   return db;
 }
@@ -74,6 +86,14 @@ function ensureMigrations(db) {
   ensureColumn(db, 'correction_requests', 'used_coupon', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'reminder_preferences', 'reminder_mode', "TEXT NOT NULL DEFAULT 'low_noise'");
   ensureColumn(db, 'reminder_preferences', 'signout_rescue_enabled', 'INTEGER NOT NULL DEFAULT 1');
+
+  // Auto-lock existing regular timetables for users who already configured courses before lock feature rollout
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT OR IGNORE INTO user_course_locks(user_id, kind, locked, locked_at, exam_start_date, exam_end_date, updated_at)
+    SELECT DISTINCT user_id, 'regular', 1, ?, '', '', ?
+    FROM user_courses
+  `).run(nowIso, nowIso);
 }
 
 export function withTransaction(db, fn) {
@@ -226,12 +246,12 @@ function ensureDefaultData(db, { mode, seedDemo }) {
     ) VALUES (?, ?, ?, ?, ?, ?, 'active', 'ok', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `);
 
-  insertUser.run('demo-admin', 'ou_demo_admin', '张老师（演示）', 'T202001', '教师组 / 管理员', '教授 / 博导', 'teacher', null, '', '大数据智能课题组', 'default-group', 'org_admin', 1, '课题组负责人免签', now, now);
-  insertUser.run('demo-lead', 'ou_demo_lead', '郭子航（演示）', 'D202201', '博士研究生', '博士生组长', 'phd', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'group_admin', 0, '', now, now);
-  insertUser.run('demo-stu1', 'ou_demo_stu1', '赵普（演示）', 'M202302', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
-  insertUser.run('demo-stu2', 'ou_demo_stu2', '刘苏仪（演示）', 'M202405', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
-  insertUser.run('demo-stu3', 'ou_demo_stu3', '范海鹏（演示）', 'D202308', '博士研究生', '博士生', 'phd', 'demo-admin', '张老师（演示）', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
-  insertUser.run('demo-stu4', 'ou_demo_stu4', '陈同学（演示）', 'M202409', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师（演示）', '政务数据组', 'grp-lab', 'user', 0, '', now, now);
+  insertUser.run('demo-admin', 'ou_demo_admin', '张老师', 'T202001', '教师组 / 管理员', '教授 / 博导', 'teacher', null, '', '大数据智能课题组', 'default-group', 'org_admin', 1, '课题组负责人免签', now, now);
+  insertUser.run('demo-lead', 'ou_demo_lead', '郭子航', 'D202201', '博士研究生', '博士生组长', 'phd', 'demo-admin', '张老师', '大数据智能课题组', 'grp-lab', 'group_admin', 0, '', now, now);
+  insertUser.run('demo-stu1', 'ou_demo_stu1', '赵普', 'M202302', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
+  insertUser.run('demo-stu2', 'ou_demo_stu2', '刘苏仪', 'M202405', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
+  insertUser.run('demo-stu3', 'ou_demo_stu3', '范海鹏', 'D202308', '博士研究生', '博士生', 'phd', 'demo-admin', '张老师', '大数据智能课题组', 'grp-lab', 'user', 0, '', now, now);
+  insertUser.run('demo-stu4', 'ou_demo_stu4', '陈同学', 'M202409', '硕士研究生', '硕士生', 'master', 'demo-admin', '张老师', '政务数据组', 'grp-lab', 'user', 0, '', now, now);
 
   db.prepare('INSERT INTO group_admins(group_id, user_id) VALUES (?, ?)').run('grp-lab', 'demo-lead');
 

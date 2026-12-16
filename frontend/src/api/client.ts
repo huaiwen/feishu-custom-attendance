@@ -17,15 +17,16 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(path: string, body?: unknown, method = 'POST'): Promise<T> {
-  if (previewRoleHeader && body !== undefined) {
+export async function api<T = any>(path: string, body?: unknown, method?: string): Promise<T> {
+  const actualMethod = method || (body === undefined ? 'GET' : 'POST');
+  if (previewRoleHeader && actualMethod !== 'GET' && actualMethod !== 'HEAD') {
     throw new ApiError('角色预览仅供查看，请切回组织管理员后再操作', 403);
   }
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (previewRoleHeader) headers['X-Attendance-Preview'] = previewRoleHeader;
   if (demoUserHeader) headers['X-Demo-User'] = demoUserHeader;
 
-  const init: RequestInit = { method: body === undefined ? 'GET' : method, headers };
+  const init: RequestInit = { method: actualMethod, headers };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -197,11 +198,15 @@ export async function acquirePosition(mode: 'feishu' | 'demo'): Promise<GeoFix> 
           if (!['wgs84', 'gcj02'].includes(res.type)) {
             return reject(new Error('飞书返回定位格式不可用，请更新飞书客户端'));
           }
+          const rawTs = Number(res.timestamp);
+          const timestamp = Number.isFinite(rawTs) && rawTs > 0
+            ? (rawTs < 1e12 ? rawTs * 1000 : rawTs)
+            : Date.now();
           const fix: GeoFix = {
             latitude: Number(res.latitude),
             longitude: Number(res.longitude),
             accuracy: Number(res.horizontalAccuracy ?? res.accuracy),
-            timestamp: Number(res.timestamp) || Date.now(),
+            timestamp,
             coordinateSystem: res.type,
           };
           if (![fix.latitude, fix.longitude, fix.accuracy].every(Number.isFinite) || fix.accuracy <= 0) {
@@ -262,6 +267,10 @@ export function loadAmapSdk(): Promise<any> {
         window.__attendanceMapReady = () => {
           clearTimeout(timer);
           delete window.__attendanceMapReady;
+          if (!window.AMap?.Map) {
+            reject(new Error('高德地图脚本初始化失败，请检查密钥与服务配置'));
+            return;
+          }
           resolve(window.AMap);
         };
         script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(cfg.key)}&plugin=AMap.ToolBar,AMap.Scale,AMap.PlaceSearch&callback=__attendanceMapReady`;
@@ -278,22 +287,26 @@ export function loadAmapSdk(): Promise<any> {
 
 export function formatShanghaiTime(iso: string | null | undefined): string {
   if (!iso) return '—';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '—';
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-  }).format(new Date(iso));
+    hourCycle: 'h23',
+  }).format(d);
 }
 
 export function formatShanghaiDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '—';
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-  }).format(new Date(iso));
+    hourCycle: 'h23',
+  }).format(d);
 }

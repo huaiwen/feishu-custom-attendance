@@ -4,23 +4,28 @@ import { openDatabase, formatPrefixedSeatCode } from '../src/db/index.mjs';
 import { evaluateLocation, isoWeekday } from '../src/services/geo.mjs';
 import {
   saveWorkstation, saveLocationLayout, saveUserCourses,
-  createWorkstationBooking, buildWorkstationBoard,
+  createWorkstationBooking, buildWorkstationBoard, isoWeekNumber,
 } from '../src/services/workstations.mjs';
 import {
   submitPunch, createCorrectionRequest, reviewCorrectionRequest,
-  adminDirectCorrect, buildAttendanceReport, formatReportCsv,
+  adminDirectCorrect, buildAttendanceReport, buildDashboard, formatReportCsv,
   computeDayEggStats, effectiveHoursToEggStats, buildUserEggSummary,
   requestMonthlyWithdrawal, markWithdrawalPaid,
 } from '../src/services/attendance.mjs';
+import {
+  saveUserRegularCourses, saveUserExamCourses, getUserCourseBundle,
+  createCourseChangeRequest, reviewCourseChangeRequest, cancelCourseChangeRequest,
+} from '../src/services/courses.mjs';
+import { resolveSession } from '../src/services/access.mjs';
 import { applyDirectorySync } from '../src/services/feishu-api.mjs';
-import { createReminderService } from '../src/services/reminders.mjs';
+import { createReminderService, buildWidgetPayload, listUserNotifications } from '../src/services/reminders.mjs';
 import { createWorkflowService } from '../src/services/workflows.mjs';
 import {
-  evaluateNetworkContext, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck, getVoidedSegmentKeys,
-  computeUserTrustProfile,
+  evaluateNetworkContext, extractClientIp, triggerSpotCheck, confirmSpotCheck, reviewSpotCheck, getVoidedSegmentKeys,
+  computeUserTrustProfile, buildSpotCheckCard,
 } from '../src/services/presence.mjs';
 
-const actor = { userId: 'demo-admin', name: '张老师（演示）' };
+const actor = { userId: 'demo-admin', name: '张老师' };
 
 test('工位前缀拼接：自动拼接且不重复叠加', () => {
   assert.equal(formatPrefixedSeatCode('IMU', 'F2'), 'IMU-F2');
@@ -439,6 +444,8 @@ test('零硬件网络环境异常判定与在位抽查作废链路', async () =>
 
 test('连续签到满3天自动发忘签补救卡（幂等）、签到彩蛋奖励、信用自适应权重与防白干提醒', async () => {
   const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  // Clear today-dependent seeded demo courses so this test is deterministic on any weekday (including Mondays)
+  db.prepare('DELETE FROM user_courses WHERE user_id = ?').run('demo-stu1');
   const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
   const loc = db.prepare('SELECT * FROM locations WHERE id = ?').get('loc-imu-cs');
   const config = { mode: 'feishu', baseUrl: 'https://14.103.72.107:8443', appId: 'cli_test', remindersEnabled: true, adminOpenIds: [] };
@@ -601,4 +608,430 @@ test('教师组成员自动免签，且共享工位排布图准确标出当前�
   assert.ok(sharedDesk);
   assert.equal(sharedDesk.currentExpected.length, 1);
   assert.equal(sharedDesk.currentExpected[0].userId, stu2.id);
+});
+
+test('审计回归：超60天连签不重刷补救卡、迟到补签恢复工时与灵石、isoWeekNumber、防IP伪造、提现与彩蛋过滤', async () => {
+  // 1. isoWeekNumber exact ISO-8601 week (no 0.5-day off-by-one in 2027)
+  assert.equal(isoWeekNumber('2026-01-01'), 1);
+  assert.equal(isoWeekNumber('2027-01-04'), 1);
+  assert.equal(isoWeekNumber('2027-01-11'), 2);
+
+  // 2. extractClientIp prefers trusted Nginx X-Real-IP and resists spoofed X-Forwarded-For leftmost IP
+  assert.equal(
+    extractClientIp({ headers: { 'x-real-ip': '111.19.45.77', 'x-forwarded-for': '202.207.12.1, 111.19.45.77' }, socket: { remoteAddress: '127.0.0.1' } }),
+    '111.19.45.77',
+  );
+  assert.equal(
+    extractClientIp({ headers: { 'x-forwarded-for': '202.207.12.1, 111.19.45.77' }, socket: { remoteAddress: '127.0.0.1' } }),
+    '111.19.45.77',
+  );
+
+  // 3. Spot-check desktop card link uses lk_target_url (not broken path=)
+  const card = buildSpotCheckCard(
+    { appId: 'cli_test', baseUrl: 'https://14.103.72.107:8443' },
+    { id: 'sc-1', date: '2026-12-14', location_name: '计算机学院', workstation_label: 'IMU-A1', status: 'pending', expires_at: '2026-12-14T10:30:00+08:00' },
+  );
+  const btn = card.body.elements.find(e => e.tag === 'button');
+  assert.ok(btn.behaviors[0].pc_url.includes('lk_target_url='));
+  assert.ok(!btn.behaviors[0].pc_url.includes('&path='));
+
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  db.prepare('DELETE FROM user_courses WHERE user_id = ?').run('demo-stu1');
+  const stu = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
+  const loc = db.prepare('SELECT * FROM locations WHERE id = ?').get('loc-imu-cs');
+
+  // 4. Late punch corrected via approval updates punched_at and restores full working hours & Spirit Stones
+  db.prepare(`
+    INSERT INTO punch_records(
+      id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
+      punched_at, status, location_id, location_name, workstation_label, source, created_at
+    ) VALUES
+      ('p-late-in', ?, ?, '2026-12-08', 0, 'in', '09:00', '12:00', '2026-12-08T11:30:00+08:00', 'late', ?, ?, 'IMU-F2', 'demo', '2026-12-08T11:30:00+08:00'),
+      ('p-late-out', ?, ?, '2026-12-08', 0, 'out', '09:00', '12:00', '2026-12-08T12:00:00+08:00', 'normal', ?, ?, 'IMU-F2', 'demo', '2026-12-08T12:00:00+08:00')
+  `).run(stu.id, stu.group_id, loc.id, loc.name, stu.id, stu.group_id, loc.id, loc.name);
+
+  const beforeRep = buildAttendanceReport(db, [stu], { from: '2026-12-08', to: '2026-12-08' }, new Date('2026-12-08T20:00:00+08:00'));
+  assert.equal(beforeRep.byUser[0].totalHours, 0.5);
+  assert.equal(beforeRep.byUser[0].eggs, 0);
+
+  const corr = createCorrectionRequest(db, stu, {
+    date: '2026-12-08', segmentIndex: 0, kind: 'in',
+    reasonType: 'gps_drift', reasonDetail: '定位漂移补签', requestedTime: '09:00',
+  }, new Date('2026-12-08T18:00:00+08:00'));
+  reviewCorrectionRequest(db, actor, corr.id, { decision: 'approved', reviewNote: '核实在岗' }, new Date('2026-12-08T18:10:00+08:00'));
+
+  const afterRep = buildAttendanceReport(db, [stu], { from: '2026-12-08', to: '2026-12-08' }, new Date('2026-12-08T20:00:00+08:00'));
+  assert.equal(afterRep.byUser[0].totalHours, 3);
+  assert.ok(afterRep.byUser[0].eggs > 0);
+
+  // 5. markWithdrawalPaid blocks unfinished current month & invalid month 13
+  assert.throws(() => markWithdrawalPaid(db, actor, { userId: stu.id, month: '2026-12' }, new Date('2026-12-14T10:00:00+08:00')), /尚未结束/);
+  assert.throws(() => markWithdrawalPaid(db, actor, { userId: stu.id, month: '2026-13' }, new Date('2026-12-14T10:00:00+08:00')), /YYYY-MM/);
+
+  // 6. Report filtered by locationId does NOT leak spot-check bonus from another location
+  db.prepare(`
+    INSERT INTO spot_checks(
+      id, user_id, date, segment_index, location_id, location_name, workstation_label,
+      trigger_mode, triggered_at, expires_at, responded_at, status, bonus_eggs, created_at, updated_at
+    ) VALUES ('sc-other-loc', ?, '2026-12-08', 0, 'loc-jiwei-bd', '纪检大数据', 'JJ-B12',
+      'manual', '2026-12-08T10:00:00+08:00', '2026-12-08T10:15:00+08:00', '2026-12-08T10:02:00+08:00', 'passed', 1, '2026-12-08T10:00:00+08:00', '2026-12-08T10:02:00+08:00')
+  `).run(stu.id);
+  const imuOnlyRep = buildAttendanceReport(db, [stu], { from: '2026-12-08', to: '2026-12-08', locationId: 'loc-imu-cs' }, new Date('2026-12-08T20:00:00+08:00'));
+  assert.equal(imuOnlyRep.byUser[0].bonusEggs, 0);
+
+  // 7. Streak > 60 days does NOT re-mint 20 coupons when crossing day 61 -> day 62
+  const stu3 = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu3');
+  db.prepare('DELETE FROM user_courses WHERE user_id = ?').run(stu3.id);
+  const insertPunch = db.prepare(`
+    INSERT OR REPLACE INTO punch_records(
+      id, user_id, group_id, date, segment_index, kind, scheduled_start, scheduled_end,
+      punched_at, status, location_id, location_name, workstation_label, source, created_at
+    ) VALUES (?, ?, ?, ?, 0, ?, '09:00', '12:00', ?, 'normal', ?, ?, 'IMU-F1', 'demo', ?)
+  `);
+  // Seed 65 consecutive weekdays starting 2026-08-03
+  const dCursor = new Date('2026-08-03T12:00:00Z');
+  const seededWeekdays = [];
+  while (seededWeekdays.length < 65) {
+    const dow = dCursor.getUTCDay();
+    if (dow >= 1 && dow <= 5) {
+      const ds = dCursor.toISOString().slice(0, 10);
+      seededWeekdays.push(ds);
+      insertPunch.run(`s65-in-${ds}`, stu3.id, stu3.group_id, ds, 'in', `${ds}T08:55:00+08:00`, loc.id, loc.name, `${ds}T08:55:00+08:00`);
+      insertPunch.run(`s65-out-${ds}`, stu3.id, stu3.group_id, ds, 'out', `${ds}T12:05:00+08:00`, loc.id, loc.name, `${ds}T12:05:00+08:00`);
+    }
+    dCursor.setUTCDate(dCursor.getUTCDate() + 1);
+  }
+  const day63 = seededWeekdays[62];
+  const day64 = seededWeekdays[63];
+  const sum63 = buildUserEggSummary(db, stu3, new Date(`${day63}T19:00:00+08:00`));
+  assert.equal(sum63.cultivation.confirmedStreakDays, 63);
+  assert.equal(sum63.cultivation.makeupCoupons, 21); // 63 / 3 = 21
+
+  const sum64 = buildUserEggSummary(db, stu3, new Date(`${day64}T19:00:00+08:00`));
+  assert.equal(sum64.cultivation.confirmedStreakDays, 64);
+  assert.equal(sum64.cultivation.makeupCoupons, 21); // MUST remain 21, never jump to 42!
+
+  // 8. Dashboard deducts voided spot-check segment from todayHours
+  db.prepare(`
+    INSERT INTO spot_checks(
+      id, user_id, date, segment_index, location_id, location_name, workstation_label,
+      trigger_mode, triggered_at, expires_at, status, bonus_eggs, created_at, updated_at
+    ) VALUES ('sc-void-dash', ?, '2026-12-08', 0, 'loc-imu-cs', '计算机学院', 'IMU-F2',
+      'manual', '2026-12-08T10:00:00+08:00', '2026-12-08T10:15:00+08:00', 'voided', 0, '2026-12-08T10:00:00+08:00', '2026-12-08T10:20:00+08:00')
+  `).run(stu.id);
+  const dash = buildDashboard(db, [stu], new Date('2026-12-08T19:00:00+08:00'));
+  assert.equal(dash.memberRoster[0].todayHours, 0);
+});
+
+test('课表锁定与分级审批：常规课表设一次锁死改需教师组同意；考试周课表设一次锁死改找组长即可且考试周自动切换免签', () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const nowIso = '2026-12-15T09:00:00+08:00';
+  // Create a dedicated Teacher Group + a non-org_admin teacher member
+  db.prepare("INSERT INTO attendance_groups(id, name, created_at, updated_at) VALUES ('grp-teacher', '教师组', ?, ?)").run(nowIso, nowIso);
+  db.prepare(`
+    INSERT INTO users(id, open_id, name, member_type, group_id, role, exempt_attendance, active, feishu_status, created_at, updated_at)
+    VALUES ('u-teacher-wang', 'ou_teacher_wang', '王老师', 'teacher', 'grp-teacher', 'user', 0, 1, 'active', ?, ?)
+  `).run(nowIso, nowIso);
+
+  const cfg = { mode: 'feishu', adminOpenIds: [] };
+  const stu3Session = resolveSession(db, 'ou_demo_stu3', cfg);
+  const leadSession = resolveSession(db, 'ou_demo_lead', cfg);
+  const teacherSession = resolveSession(db, 'ou_teacher_wang', cfg);
+  assert.equal(stu3Session.role, 'user');
+  assert.equal(leadSession.role, 'group_admin');
+  assert.equal(leadSession.isTeacher, false);
+  // 教师与组织管理员融合：teacher 身份直接具备 org_admin 与教师课表审批权
+  assert.equal(teacherSession.role, 'org_admin');
+  assert.equal(teacherSession.isTeacher, true);
+
+  // 1. Regular timetable: first setup succeeds & locks
+  saveUserRegularCourses(db, stu3Session, 'demo-stu3', [
+    { weekday: 1, slotIndex: 1, courseName: '高级算法', classroom: '主楼101', weekParity: 'all' },
+  ]);
+  const bundle1 = getUserCourseBundle(db, 'demo-stu3', stu3Session);
+  assert.equal(bundle1.regular.locked, true);
+  assert.equal(bundle1.regular.courses.length, 1);
+
+  // Second direct save MUST fail with 409
+  assert.throws(
+    () => saveUserRegularCourses(db, stu3Session, 'demo-stu3', [
+      { weekday: 2, slotIndex: 1, courseName: '深度学习', classroom: '主楼202', weekParity: 'all' },
+    ]),
+    /教师组审批/,
+  );
+
+  // 2. Submit regular change request -> group leader CANNOT approve (403); teacher group CAN approve!
+  const { request: regReq } = createCourseChangeRequest(db, stu3Session, 'demo-stu3', {
+    kind: 'regular',
+    reason: '改选了周二深度学习课程',
+    courses: [{ weekday: 2, slotIndex: 1, courseName: '深度学习', classroom: '主楼202', weekParity: 'all' }],
+  });
+  assert.equal(regReq.approverScope, 'teacher_group');
+  assert.throws(
+    () => reviewCourseChangeRequest(db, leadSession, regReq.id, { decision: 'approved', reviewNote: '组长试图审批' }),
+    /教师组/,
+  );
+
+  const { request: regApproved } = reviewCourseChangeRequest(db, teacherSession, regReq.id, {
+    decision: 'approved',
+    reviewNote: '教师组核实同意',
+  });
+  assert.equal(regApproved.status, 'approved');
+  const bundle2 = getUserCourseBundle(db, 'demo-stu3', stu3Session);
+  assert.equal(bundle2.regular.courses[0].courseName, '深度学习');
+  assert.equal(bundle2.regular.locked, true);
+
+  // 3. Exam-week timetable: first setup succeeds & locks; overrides regular courses during exam week
+  assert.equal(bundle2.exam.examStartDate, '', '考试周默认留空，由本人设置');
+  saveUserExamCourses(db, stu3Session, 'demo-stu3', {
+    examStartDate: '2026-12-28',
+    examEndDate: '2027-01-03',
+    courses: [{ examDate: '2026-12-28', slotIndex: 1, courseName: '深度学习期末考', classroom: '主楼305' }],
+  });
+  // During exam week: Mon 2026-12-28 AM has exam -> in_class exempt; Tue 2026-12-29 AM has NO exam (even though regular Tue AM has 深度学习!) -> NOT in_class!
+  const stu3Row = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu3');
+  const repMonExam = buildAttendanceReport(db, [stu3Row], { from: '2026-12-28', to: '2026-12-28' }, new Date('2026-12-28T20:00:00+08:00'));
+  const repTueExam = buildAttendanceReport(db, [stu3Row], { from: '2026-12-29', to: '2026-12-29' }, new Date('2026-12-29T20:00:00+08:00'));
+  assert.equal(repMonExam.nodes[0].status, 'in_class');
+  assert.ok(repMonExam.nodes[0].courses[0].courseName.includes('[考试]'));
+  assert.equal(repTueExam.nodes[0].status, 'missing'); // Regular Tue course suspended during exam week!
+
+  // Outside exam week (Tue 2026-12-22): regular Tue course STILL exempts!
+  const repTueNormal = buildAttendanceReport(db, [stu3Row], { from: '2026-12-22', to: '2026-12-22' }, new Date('2026-12-22T20:00:00+08:00'));
+  assert.equal(repTueNormal.nodes[0].status, 'in_class');
+
+  // 4. Second direct save on exam timetable MUST fail; submit request -> group leader CAN approve!
+  assert.throws(
+    () => saveUserExamCourses(db, stu3Session, 'demo-stu3', {
+      examStartDate: '2026-12-28',
+      examEndDate: '2027-01-03',
+      courses: [{ examDate: '2026-12-29', slotIndex: 1, courseName: '数值分析', classroom: '主楼401' }],
+    }),
+    /组长审批/,
+  );
+
+  const { request: examReq } = createCourseChangeRequest(db, stu3Session, 'demo-stu3', {
+    kind: 'exam',
+    reason: '考试改期到周二上午',
+    examStartDate: '2026-12-28',
+    examEndDate: '2027-01-03',
+    courses: [{ examDate: '2026-12-29', slotIndex: 1, courseName: '数值分析', classroom: '主楼401' }],
+  });
+  assert.equal(examReq.approverScope, 'group_leader');
+
+  // Group leader approves exam-week change!
+  const { request: examApproved } = reviewCourseChangeRequest(db, leadSession, examReq.id, {
+    decision: 'approved',
+    reviewNote: '组长同意修改考试安排',
+  });
+  assert.equal(examApproved.status, 'approved');
+  const repTueAfter = buildAttendanceReport(db, [stu3Row], { from: '2026-12-29', to: '2026-12-29' }, new Date('2026-12-29T20:00:00+08:00'));
+  assert.equal(repTueAfter.nodes[0].status, 'in_class');
+  assert.ok(repTueAfter.nodes[0].courses[0].courseName.includes('数值分析'));
+
+  // 5. Group leader CANNOT self-approve their own exam-week change request
+  saveUserExamCourses(db, leadSession, 'demo-lead', {
+    examStartDate: '2026-12-28',
+    examEndDate: '2027-01-03',
+    courses: [],
+  });
+  const { request: leadOwnExamReq } = createCourseChangeRequest(db, leadSession, 'demo-lead', {
+    kind: 'exam',
+    reason: '新增一场考试',
+    examStartDate: '2026-12-28',
+    examEndDate: '2027-01-03',
+    courses: [{ examDate: '2026-12-30', slotIndex: 3, courseName: '博士综合考', classroom: '主楼501' }],
+  });
+  assert.throws(
+    () => reviewCourseChangeRequest(db, leadSession, leadOwnExamReq.id, { decision: 'approved' }),
+    /不能自己审批自己/,
+  );
+  // Can cancel own pending request
+  cancelCourseChangeRequest(db, leadSession, leadOwnExamReq.id);
+});
+
+test('全链路飞书机器人提醒卡片：权限变更、考勤组变更、补签/调班/工位/提现/抽查复核通知', async () => {
+  const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
+  const nowIso = '2026-12-15T10:00:00+08:00';
+  const admin = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-admin');
+  const lead = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-lead');
+  const stu1 = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu1');
+  const stu2 = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-stu2');
+
+  // Ensure a second group leader exists on lead's group to test multi-leader fanout & actor exclusion
+  const targetGroupId = lead.group_id || db.prepare('SELECT id FROM attendance_groups LIMIT 1').get().id;
+  db.prepare(`
+    INSERT INTO users(id, open_id, name, member_type, group_id, role, active, feishu_status, app_reachable, created_at, updated_at)
+    VALUES ('u-lead-2', 'ou_lead_2', '副组长', 'phd', ?, 'group_admin', 1, 'active', 'ok', ?, ?),
+           ('u-oos', 'ou_oos', '不可达成员', 'phd', ?, 'group_admin', 1, 'active', 'out_of_scope', ?, ?)
+  `).run(targetGroupId, nowIso, nowIso, targetGroupId, nowIso, nowIso);
+  db.prepare("INSERT OR IGNORE INTO group_admins(group_id, user_id) VALUES (?, 'demo-lead'), (?, 'u-lead-2'), (?, 'u-oos')").run(targetGroupId, targetGroupId, targetGroupId);
+
+  const sent = [];
+  let tick = Date.parse('2026-12-15T10:00:00+08:00');
+  const rem = createReminderService({
+    db,
+    config: {
+      mode: 'feishu',
+      remindersEnabled: true,
+      appId: 'cli_test_notify',
+      baseUrl: 'https://14.103.72.107:8443',
+    },
+    now: () => (tick += 1000),
+    sendCard: async ({ openId, card }) => {
+      sent.push({
+        openId,
+        title: card.header?.title?.content || '',
+        subtitle: card.header?.subtitle?.content || '',
+        text: card.body?.elements?.[0]?.text?.content || '',
+        button: card.body?.elements?.find(e => e.tag === 'button')?.text?.content || '',
+      });
+      return `msg_${sent.length}`;
+    },
+  });
+
+  const actorAdmin = { userId: admin.id, name: '杨洋' };
+
+  // 1. Permission granted card matches Feishu native style
+  await rem.notifyPermissionChanged({
+    targetUserId: lead.id,
+    scopeLabel: '考勤组',
+    scopeName: '博士打卡',
+    detail: '你已成为该考勤组的考勤管理员/负责人，可进入签到小助手查看看板与处理审批',
+    actor: actorAdmin,
+    buttonText: '立即体验',
+    targetHash: '#dashboard',
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].openId, lead.open_id);
+  assert.equal(sent[0].title, '权限变更');
+  assert.ok(sent[0].text.includes('考勤组：博士打卡'));
+  assert.ok(sent[0].text.includes('权限变更：你已成为该考勤组的考勤管理员/负责人'));
+  assert.ok(sent[0].text.includes('操作人：杨洋'));
+  assert.equal(sent[0].button, '立即体验');
+
+  // Self-change is skipped, out_of_scope is skipped
+  await rem.notifyPermissionChanged({
+    targetUserId: admin.id,
+    scopeLabel: '系统角色',
+    scopeName: '组织管理员',
+    detail: '自改不发',
+    actor: actorAdmin,
+  });
+  await rem.notifyPermissionChanged({
+    targetUserId: 'u-oos',
+    scopeLabel: '考勤组',
+    scopeName: '博士打卡',
+    detail: '不可达不发',
+    actor: actorAdmin,
+  });
+  assert.equal(sent.length, 1);
+
+  // Revoke omits button
+  await rem.notifyPermissionChanged({
+    targetUserId: lead.id,
+    scopeLabel: '工作基地',
+    scopeName: '计算机学院基地',
+    detail: '你不再担任该工作基地的管理员',
+    actor: actorAdmin,
+    buttonText: '',
+  });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].button, '');
+
+  // 2. Managed group changed card notifies all reachable leaders except actor and truncates >12 names
+  const manyNames = Array.from({ length: 14 }, (_, i) => `同学${i + 1}`);
+  await rem.notifyManagedGroupChanged({
+    groupId: targetGroupId,
+    addedNames: manyNames,
+    removedNames: ['旧成员甲'],
+    actor: { userId: lead.id, name: lead.name },
+  });
+  // demo-lead is actor (excluded), u-oos is out_of_scope (excluded), only u-lead-2 receives
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].openId, 'ou_lead_2');
+  assert.equal(sent[2].title, '你管理的考勤组发生了变更');
+  assert.ok(sent[2].text.includes('等共 14 人'));
+  assert.ok(sent[2].text.includes('移除成员：旧成员甲'));
+  assert.ok(sent[2].text.includes(`操作人：${lead.name}`));
+
+  // 3. Correction reviewed, manual correction, schedule override, workstation change, withdrawal, spot-check review
+  await rem.notifyCorrectionReviewed({
+    id: 'corr-1',
+    user_id: stu1.id,
+    date: '2026-12-14',
+    requested_time: '09:00',
+    kind: 'in',
+    status: 'approved',
+    review_note: '核实无误',
+  }, stu1, actorAdmin);
+  assert.equal(sent.at(-1).title, '补签申诉已通过');
+  assert.ok(sent.at(-1).text.includes('核实无误'));
+
+  await rem.notifyManualCorrection({
+    targetUserId: stu1.id,
+    date: '2026-12-14',
+    kind: 'out',
+    targetStatus: 'normal',
+    note: '设备故障手工补录',
+    actor: actorAdmin,
+  });
+  assert.equal(sent.at(-1).title, '签到记录已被管理员修正');
+
+  await rem.notifyScheduleOverride({
+    userIds: [stu1.id, stu2.id],
+    dates: ['2026-12-18', '2026-12-19'],
+    isRestDay: true,
+    note: '学术会议调休',
+    actor: actorAdmin,
+  });
+  assert.equal(sent.at(-1).title, '你的排班发生了变更');
+  assert.ok(sent.at(-1).text.includes('2026-12-18 等共 2 天'));
+  assert.ok(sent.at(-1).text.includes('休息日'));
+
+  await rem.notifyWorkstationsChanged({
+    targetUserId: stu1.id,
+    workstations: [{ locationShortName: '计院', displayCode: 'IMU-A1', isPrimary: true }],
+    actor: actorAdmin,
+  });
+  assert.equal(sent.at(-1).title, '你的工位绑定发生了变更');
+  assert.ok(sent.at(-1).text.includes('IMU-A1（主工位）'));
+
+  const beforeWd = sent.length;
+  await rem.notifyWithdrawalRequested({
+    id: 'wd-1',
+    month: '2026-11',
+    workStones: 300,
+    bonusStones: 10,
+    totalStones: 310,
+  }, stu1);
+  assert.ok(sent.length > beforeWd);
+  assert.equal(sent.at(-1).title, '新的灵石提现申请');
+
+  await rem.notifyWithdrawalPaid({
+    id: 'wd-1',
+    month: '2026-11',
+    totalStones: 310,
+    note: '银行卡已转',
+  }, stu1, actorAdmin);
+  assert.equal(sent.at(-1).title, '灵石提现已发放');
+  assert.ok(sent.at(-1).text.includes('310 灵石'));
+
+  await rem.notifySpotCheckReviewed({
+    id: 'sc-rev-1',
+    userId: stu1.id,
+    date: '2026-12-15',
+    segmentIndex: 0,
+    status: 'voided',
+    note: '核实确不在工位',
+  }, actorAdmin);
+  assert.equal(sent.at(-1).title, '在位抽查复核结果通知');
+  assert.ok(sent.at(-1).text.includes('确认不在位'));
+
+  // 4. Workbench in-app notifications persist even for out_of_scope users and show in widget payload
+  const oosInbox = listUserNotifications(db, 'u-oos');
+  assert.ok(oosInbox.unreadCount >= 2, '230013 不可达成员在工作台内仍可看到权限与考勤组通知');
+  const widgetData = buildWidgetPayload(db, stu1, new Date('2026-12-15T10:30:00+08:00'));
+  assert.ok(widgetData.unreadNotificationsCount >= 4);
+  assert.ok(widgetData.latestNotification && widgetData.latestNotification.title);
 });

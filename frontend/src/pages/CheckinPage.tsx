@@ -1,10 +1,14 @@
+import { CorrectionArea } from '../components/CorrectionArea';
+import { SeatMapLink } from '../components/SeatMap';
+import { useLiveRefresh } from '../useLiveRefresh';
+import { labelsFor } from '../terms';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   MapPin, CheckCircle2, Clock, BookOpen, ShieldCheck, AlertCircle,
   Armchair, CalendarOff, Sparkles, RefreshCw, Gem, Flame, Ticket, Users, ChevronRight, ChevronDown,
 } from 'lucide-react';
-import { api, acquirePosition, acquireNetworkType, formatShanghaiTime } from '../api/client';
-import type { AttendanceNode, BootstrapData, UserWorkstation } from '../types';
+import { api, acquirePosition, acquireNetworkType, formatShanghaiDateTime, formatShanghaiTime } from '../api/client';
+import type { AttendanceNode, BootstrapData, UserWorkstation, WorkbenchNotification } from '../types';
 import { StatusTag } from '../components/StatusTag';
 import { Drawer } from '../components/Drawer';
 
@@ -12,9 +16,11 @@ interface CheckinPageProps {
   boot: BootstrapData;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
   onNavigate: (view: string) => void;
+  onUnreadChange?: (count: number) => void;
 }
 
 interface TodayPayload {
+  campusDay?: boolean;
   today: string;
   now: string;
   user: {
@@ -37,6 +43,9 @@ interface TodayPayload {
   nodes: AttendanceNode[];
   eggSummary?: {
     unitRmb: number;
+    fullHours?: number;
+    mixedRates?: boolean;
+    rates?: Array<{ name: string; fullHours: number; unit: number }>;
     nextWithdrawDate?: string;
     prevMonthWithdrawal?: {
       id: string | null;
@@ -108,17 +117,22 @@ interface TodayPayload {
     topFocusTags: Array<{ tag: string; count: number }>;
   } | null;
   pendingSpotChecks?: Array<{
+    campusArea?: boolean;
     id: string;
     date: string;
+    locationId?: string | null;
     locationName: string;
     workstationLabel: string;
     expiresAt: string;
   }>;
+  recentNotifications?: WorkbenchNotification[];
+  unreadNotificationsCount?: number;
 }
 
 const FOCUS_TAG_PRESETS = ['写论文', '调代码', '看文献', '做实验', '欢迎讨论', '专注勿扰'];
 
-export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
+export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: CheckinPageProps) {
+  const labels = labelsFor(boot);
   const [data, setData] = useState<TodayPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -139,33 +153,62 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   const [requestingWithdraw, setRequestingWithdraw] = useState(false);
   const [streakOpen, setStreakOpen] = useState(false);
   const [focusOpen, setFocusOpen] = useState(false);
+  const [earlyConfirmMode, setEarlyConfirmMode] = useState<'real' | 'demo' | null>(null);
 
-  const load = async () => {
-    setLoading(true);
-    setError('');
+  const loadId = React.useRef(0);
+  const serverOffset = React.useRef(0);
+  const [stale, setStale] = useState(false);
+  const load = async (quiet = false) => {
+    const id = ++loadId.current;
+    if (!quiet) { setLoading(true); setError(''); }
     try {
       const res = await api<TodayPayload>('/api/checkin/today');
+      if (id !== loadId.current) return;
+      setStale(false);
+      setError('');
+      // Match the time source that actually accepts or rejects a punch.
+      const serverTime = Date.parse(res.now);
+      if (Number.isFinite(serverTime)) serverOffset.current = serverTime - Date.now();
       setData(res);
+      if (typeof res.unreadNotificationsCount === 'number') {
+        onUnreadChange?.(res.unreadNotificationsCount);
+      }
     } catch (e: any) {
+      if (id !== loadId.current) return;
+      if (quiet && data) { setStale(true); return; }
       setError(e.message || '读取今日签到签退状态失败');
     } finally {
-      setLoading(false);
+      if (id === loadId.current) setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, [boot.session.userId, boot.session.role]);
 
+  useLiveRefresh(() => { if (!punching && !loading && !confirmingSpotId && !submittingAppeal) void load(true); }, 30000, true);
+  const successTimer = React.useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(successTimer.current), []);
+  const showCompleted = (key: string) => {
+    window.clearTimeout(successTimer.current);
+    setSelectedNodeKey(key);
+    successTimer.current = window.setTimeout(() => setSelectedNodeKey(''), 6000);
+  };
+
   // Live Beijing ticking clock for authentic Feishu circular punch button
+  const [liveDate, setLiveDate] = useState('');
   useEffect(() => {
     const update = () => {
+      const nowSh = new Date(Date.now() + serverOffset.current);
       setLiveClock(new Intl.DateTimeFormat('zh-CN', {
-        timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-      }).format(new Date()));
+        timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+      }).format(nowSh));
+      setLiveDate(new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(nowSh));
     };
     update();
     const t = setInterval(update, 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [data?.now]);
 
   // Automatically pick the most natural next node to punch
   const activeNode = useMemo(() => {
@@ -186,29 +229,48 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     return (h || 0) * 60 + (m || 0);
   }, [liveClock]);
 
+  const liveWindow = useMemo(() => {
+    if (!activeNode) return { inWindow: false, notOpenYet: false, overdue: false };
+    if (!liveClock || !data) {
+      return { inWindow: activeNode.inWindow, notOpenYet: activeNode.notOpenYet, overdue: activeNode.overdue };
+    }
+    const curDate = liveDate || data.today;
+    if (activeNode.date < curDate) return { inWindow: false, notOpenYet: false, overdue: true };
+    if (activeNode.date > curDate) return { inWindow: false, notOpenYet: true, overdue: false };
+    const [sh, sm] = activeNode.scheduledStart.split(':').map(Number);
+    const [eh, em] = activeNode.scheduledEnd.split(':').map(Number);
+    const startMin = (sh || 0) * 60 + (sm || 0);
+    const endMin = (eh || 0) * 60 + (em || 0);
+    if (activeNode.kind === 'in') {
+      if (currentMinutes < Math.max(activeNode.campusDay ? 360 : 0, startMin - 60)) return { inWindow: false, notOpenYet: true, overdue: false };
+      if (currentMinutes >= endMin) return { inWindow: false, notOpenYet: false, overdue: true };
+      return { inWindow: true, notOpenYet: false, overdue: false };
+    }
+    if (currentMinutes < startMin) return { inWindow: false, notOpenYet: true, overdue: false };
+    const campusOutDeadline = endMin === 1080 ? 1110 : Math.min(1080, endMin + 120);
+    if (currentMinutes > (activeNode.campusDay ? campusOutDeadline : endMin + 120)) return { inWindow: false, notOpenYet: false, overdue: true };
+    return { inWindow: true, notOpenYet: false, overdue: false };
+  }, [activeNode, currentMinutes, liveClock, liveDate, data]);
+
   const willBeAbnormal = useMemo(() => {
-    if (!activeNode || activeNode.status !== 'pending') return null;
+    if (!activeNode || activeNode.status !== 'pending' || !liveWindow.inWindow) return null;
     const [sh, sm] = activeNode.scheduledTime.split(':').map(Number);
     const schedMin = (sh || 0) * 60 + (sm || 0);
     if (activeNode.kind === 'in' && currentMinutes > schedMin) return '晚到';
     if (activeNode.kind === 'out' && currentMinutes < schedMin) return '提前签退';
     return null;
-  }, [activeNode, currentMinutes]);
+  }, [activeNode, currentMinutes, liveWindow.inWindow]);
 
-  const handlePunch = async () => {
+  const executePunch = async () => {
     if (!activeNode || punching) return;
-    if (boot.session.previewing) {
-      onToast('角色预览仅供查看，无法提交签到/签退', 'error');
-      return;
-    }
     setPunching(true);
-    setPunchPhase('正在通过飞书获取位置…');
+    setPunchPhase(boot.mode === 'demo' ? '正在获取模拟位置…' : '正在通过飞书获取位置…');
     try {
       const [fix, networkType] = await Promise.all([
         acquirePosition(boot.mode),
         acquireNetworkType(),
       ]);
-      setPunchPhase('正在校验基地围栏…');
+      setPunchPhase(`正在校验${labels.site}围栏…`);
       const res = await api<{ record: any }>('/api/checkin', {
         date: activeNode.date,
         segmentIndex: activeNode.segmentIndex,
@@ -223,8 +285,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       const rec = res.record;
       const statusText = rec.status === 'normal' ? '正常' : rec.status === 'late' ? '晚到' : '提前签退';
       onToast(`${activeNode.kind === 'in' ? '签到' : '签退'}成功（${statusText} · 距中心 ${rec.distance}m）`, 'success');
-      setSelectedNodeKey('');
-      await load();
+      showCompleted(activeNode.key);
+      await load(true);
     } catch (e: any) {
       onToast(e.message || '操作失败，请重试', 'error');
     } finally {
@@ -233,14 +295,27 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     }
   };
 
-  const handleDemoQuickPunch = async () => {
+  const handlePunch = async () => {
+    if (!activeNode || punching) return;
+    if (boot.session.previewing) {
+      onToast('角色预览仅供查看，无法提交签到/签退', 'error');
+      return;
+    }
+    if (willBeAbnormal === '提前签退') {
+      setEarlyConfirmMode('real');
+      return;
+    }
+    await executePunch();
+  };
+
+  const executeDemoQuickPunch = async () => {
     if (!activeNode || punching || boot.mode !== 'demo') return;
     setPunching(true);
-    setPunchPhase('正在使用演示基地坐标模拟签到/签退…');
+    setPunchPhase(`正在使用演示${labels.site}坐标模拟签到/签退…`);
     try {
       const locs = await api<{ locations: any[] }>('/api/locations');
-      const loc = locs.locations.find(l => l.id === activeNode.locationId);
-      if (!loc) throw new Error('未找到对应的演示基地地点');
+      const loc = locs.locations.find(l => l.id === activeNode.locationId || activeNode.allowedLocationIds?.includes(l.id));
+      if (!loc) throw new Error(`未找到对应的演示${labels.site}`);
       await api('/api/checkin', {
         date: activeNode.date,
         segmentIndex: activeNode.segmentIndex,
@@ -253,8 +328,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         networkType: 'wifi',
       });
       onToast(`演示${activeNode.kind === 'in' ? '签到' : '签退'}成功`, 'success');
-      setSelectedNodeKey('');
-      await load();
+      showCompleted(activeNode.key);
+      await load(true);
     } catch (e: any) {
       onToast(e.message || '演示操作失败', 'error');
     } finally {
@@ -263,14 +338,24 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     }
   };
 
-  const handleConfirmSpotCheck = async (spotId: string) => {
+  const handleDemoQuickPunch = async () => {
+    if (!activeNode || punching || boot.mode !== 'demo') return;
+    if (willBeAbnormal === '提前签退') {
+      setEarlyConfirmMode('demo');
+      return;
+    }
+    await executeDemoQuickPunch();
+  };
+
+  const handleConfirmSpotCheck = async (spotId: string, spotLocationId?: string | null) => {
     if (boot.session.previewing) return onToast('角色预览仅供查看，无法提交确认', 'error');
     setConfirmingSpotId(spotId);
     try {
       let payload: any;
       if (boot.mode === 'demo') {
         const locs = await api<{ locations: any[] }>('/api/locations');
-        const loc = locs.locations[0];
+        const loc = (spotLocationId && locs.locations.find(l => l.id === spotLocationId)) || locs.locations[0];
+        if (!loc) throw new Error(`未找到对应的演示工作${labels.site}`);
         payload = {
           latitude: loc.latitude,
           longitude: loc.longitude,
@@ -295,14 +380,16 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       }
       const res = await api<{ spotCheck: any }>(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
       const sc = res.spotCheck;
+      const target = data?.pendingSpotChecks?.find(p => p.id === spotId)?.campusArea ? '在校' : '在位';
       if (Number(sc?.bonusEggs || 0) > 0) {
-        onToast(`✨ 确认在位！顺手领到 +${sc.bonusEggs} 灵石`, 'success');
+        onToast(`${target}确认成功，获得 +${sc.bonusEggs} ${labels.reward}`, 'success');
       } else {
-        onToast('在位确认已提交', 'success');
+        onToast(`${target}确认已提交`, 'success');
       }
       await load();
     } catch (e: any) {
       onToast(e.message || '抽查确认失败', 'error');
+      if (e.status === 409) await load(true);
     } finally {
       setConfirmingSpotId('');
     }
@@ -313,10 +400,10 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
     setRequestingWithdraw(true);
     try {
       const res = await api<{ withdrawal: any }>('/api/withdrawals/request', { month });
-      onToast(`已提交 ${month} 灵石提现申请（${res.withdrawal.totalStones} 灵石），等待发放`, 'success');
+      onToast(`已提交 ${month} ${labelsFor(boot, month).reward}领取申请（${res.withdrawal.totalStones} ${labelsFor(boot, month).reward}），等待发放`, 'success');
       await load();
     } catch (e: any) {
-      onToast(e.message || '提交提现申请失败', 'error');
+      onToast(e.message || '提交领取申请失败', 'error');
     } finally {
       setRequestingWithdraw(false);
     }
@@ -355,8 +442,9 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         segmentIndex: appealNode.segmentIndex,
         kind: appealNode.kind,
         reasonType,
+        correctionArea: new FormData(e.currentTarget as HTMLFormElement).get('correctionArea') || undefined,
         reasonDetail,
-        requestedTime,
+        requestedTime: useCoupon ? appealNode.scheduledTime : requestedTime,
         useCoupon,
       });
       if (res.correction?.status === 'approved') {
@@ -385,7 +473,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           <div>
             <div style={{ fontWeight: 600 }}>暂时无法读取今日签到签退状态</div>
             <div style={{ marginTop: 4 }}>{error}</div>
-            <button className="ud-btn sm" style={{ marginTop: 10 }} onClick={load}>重试</button>
+            <button className="ud-btn sm" style={{ marginTop: 10 }} onClick={() => load()}>重试</button>
           </div>
         </div>
       </div>
@@ -393,39 +481,46 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
   }
 
   const primaryWs = data.workstations.find(w => w.isPrimary) || data.workstations[0];
+  const area = data.schedule.segments.find(s => s.campusArea);
+  const campusDay = data.nodes.length ? data.nodes.some(n => n.campusDay) : data.campusDay;
+  const needsSetup = !campusDay && !boot.session.groupId && !data.nodes.length && !data.user.exemptAttendance;
   const allCompleted = data.nodes.length > 0 && data.nodes.every(n => n.status !== 'pending' && n.status !== 'missing');
-  const canTapCircle = Boolean(activeNode && activeNode.status === 'pending' && activeNode.inWindow && !activeNode.missingLocation);
+  const canTapCircle = Boolean(activeNode && !boot.session.previewing && activeNode.status === 'pending' && liveWindow.inWindow && !activeNode.missingLocation);
 
   const weekdayCn = ['日', '一', '二', '三', '四', '五', '六'][new Date(`${data.today}T12:00:00Z`).getUTCDay()];
 
   return (
     <div className="checkin-wrap">
+      {stale && <div role="status" className="ud-banner">网络异常，当前显示上一次的状态。<button className="ud-btn sm" onClick={() => load()}>重新获取</button></div>}
       {/* Active Spot-Check Egg Card */}
       {data.pendingSpotChecks && data.pendingSpotChecks.length > 0 && (
         <div className="ud-card" style={{ marginBottom: 12, borderColor: '#b388ff', background: 'linear-gradient(135deg, #f7f3ff 0%, #fff8eb 100%)' }}>
           <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 10 }}>
-            {data.pendingSpotChecks.map(sc => (
+            {data.pendingSpotChecks.map(sc => {
+              const expired = Date.parse(sc.expiresAt) <= Date.now() + serverOffset.current;
+              return (
               <div key={sc.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 14, color: 'var(--purple-ink)' }}>
                     <Sparkles size={15} />
-                    <span>签到彩蛋 · 你没溜吧？（{formatShanghaiTime(sc.expiresAt)} 前确认）</span>
+                    <span>签到彩蛋 · {sc.campusArea ? '在校确认' : '在位确认'}（{formatShanghaiTime(sc.expiresAt)} 前确认）</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
-                    {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''} · 在工位点一下确认，顺手领 +1 灵石
+                    {sc.locationName}{sc.workstationLabel && sc.locationId && <SeatMapLink boot={boot} locationId={sc.locationId} focusUserId={data.user.id} initialDate={sc.date}>{sc.workstationLabel}</SeatMapLink>} · {sc.campusArea ? '任选一个区域确认定位' : `请在指定${labels.site}确认定位`}，领取 +1 {labels.reward}
                   </div>
                 </div>
                 <button
                   type="button"
                   className="ud-btn primary sm"
-                  style={{ background: '#7f3bf5', borderColor: '#7f3bf5' }}
-                  disabled={confirmingSpotId === sc.id}
-                  onClick={() => handleConfirmSpotCheck(sc.id)}
+                  style={expired ? { background: 'var(--ink-tertiary)', borderColor: 'var(--ink-tertiary)' } : { background: '#7f3bf5', borderColor: '#7f3bf5' }}
+                  disabled={expired || boot.session.previewing || !!confirmingSpotId}
+                  onClick={() => handleConfirmSpotCheck(sc.id, sc.locationId || area?.locationIds?.[0])}
                 >
-                  <Gem size={13} />{confirmingSpotId === sc.id ? '定位确认中…' : '我在工位！领彩蛋'}
+                  <Gem size={13} />{expired ? '已超时' : confirmingSpotId === sc.id ? '定位确认中…' : sc.campusArea ? '确认在校 · 领彩蛋' : '确认在位 · 领彩蛋'}
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -435,16 +530,14 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <div className="lark-avatar">
-              {boot.session.avatarUrl ? <img src={boot.session.avatarUrl} alt="" /> : data.user.name.slice(-1)}
+              {boot.session.avatarUrl ? <img src={boot.session.avatarUrl} alt="" /> : data.user.name.slice(0, 1)}
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <strong style={{ fontSize: 15, whiteSpace: 'nowrap' }}>{data.user.name}</strong>
                 {data.user.exemptAttendance && <span className="ud-tag purple">免签</span>}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                周{weekdayCn} · {primaryWs ? `${primaryWs.locationShortName} ${primaryWs.label}` : '未绑工位'}
-              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>周{weekdayCn}{campusDay ? ' · 校内日班' : !primaryWs && ' · 未绑工位'}</div>
             </div>
           </div>
 
@@ -456,20 +549,30 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 className="ud-tag amber"
                 style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 3, padding: '4px 8px' }}
                 onClick={() => setStreakOpen(v => !v)}
-                title="查看连续签到福利"
+                aria-expanded={streakOpen}
+                aria-label="查看连续签到福利"
+                title="点击展开连续签到福利"
               >
                 <Flame size={12} />
                 <span className="tabular">连签 {data.eggSummary.cultivation.streakDays} 天</span>
                 {(data.eggSummary.cultivation.makeupCoupons || 0) > 0 && (
                   <span style={{ marginLeft: 2, color: 'var(--teal-ink)', fontWeight: 700 }}>· 补救卡×{data.eggSummary.cultivation.makeupCoupons}</span>
                 )}
+                <ChevronDown size={12} style={{ transform: streakOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }} />
               </button>
             )}
-            <button className="ud-btn ghost sm" style={{ padding: '0 6px' }} onClick={load} title="刷新">
+            <button className="ud-btn ghost sm" style={{ padding: '0 6px' }} onClick={() => load()} title="刷新">
               <RefreshCw size={14} />
             </button>
           </div>
         </div>
+
+        {primaryWs && <div className="my-seat-links">
+          {data.workstations.map(w => <SeatMapLink boot={boot} key={w.workstationId}
+            locationId={w.locationId} focusDeskId={w.workstationId}>
+            {w.isPrimary && data.workstations.length > 1 ? '主工位' : '工位图'} · {w.displayCode || w.code}
+          </SeatMapLink>)}
+        </div>}
 
         {/* Expandable Continuous Check-in Welfare Panel */}
         {!data.user.exemptAttendance && data.eggSummary?.cultivation && (streakOpen || data.eggSummary.cultivation.justUnlockedCoupon) && (() => {
@@ -511,19 +614,19 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               </p>
             </div>
           </>
-        ) : data.schedule.isRestDay || data.nodes.length === 0 ? (
+        ) : data.nodes.length === 0 ? (
           <>
             <div className="punch-circle-wrap">
               <div className="punch-circle-halo" />
               <div className="punch-circle-btn muted" style={{ cursor: 'default' }}>
                 <CalendarOff size={34} />
-                <span className="punch-circle-label">今日休息</span>
+                <span className="punch-circle-label">{needsSetup ? '待分组' : '今日休息'}</span>
               </div>
             </div>
             <div>
               <div style={{ fontWeight: 600, fontSize: 15 }}>{data.schedule.sourceLabel || '今日未安排排班时段'}</div>
               <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginTop: 4 }}>
-                今日无排班，好好休息或自由安排科研进度。
+                 {needsSetup ? '暂未加入考勤组，请联系组织管理员确认分组、工位和排班。' : '今日无排班。可在“更多”中查看本周排班。'}
               </p>
             </div>
           </>
@@ -544,17 +647,23 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         ) : activeNode ? (
           <>
             <div className="punch-circle-wrap">
-              <div className={`punch-circle-halo ${punching ? 'pulsing' : ''} ${activeNode.record ? 'done' : willBeAbnormal ? 'warn' : ''}`} />
+              <div className={`punch-circle-halo ${punching ? 'pulsing' : ''} ${activeNode.record ? (activeNode.record.status === 'late' || activeNode.record.status === 'early' ? 'warn' : 'done') : willBeAbnormal ? 'warn' : ''}`} />
               <button
                 type="button"
-                className={`punch-circle-btn ${activeNode.record ? 'done' : !canTapCircle ? 'muted' : willBeAbnormal ? 'warn' : ''}`}
+                className={`punch-circle-btn ${activeNode.record ? (activeNode.record.status === 'late' || activeNode.record.status === 'early' ? 'warn' : 'done') : !canTapCircle ? 'muted' : willBeAbnormal ? 'warn' : ''}`}
                 disabled={!canTapCircle || punching}
                 onClick={handlePunch}
               >
                 {activeNode.record ? (
                   <>
-                    <CheckCircle2 size={32} />
-                    <span className="punch-circle-label">{activeNode.kind === 'in' ? '已签到' : '已签退'}</span>
+                    {activeNode.record.status === 'late' || activeNode.record.status === 'early'
+                      ? <AlertCircle size={32} />
+                      : <CheckCircle2 size={32} />}
+                    <span className="punch-circle-label">
+                      {activeNode.kind === 'in'
+                        ? (activeNode.record.status === 'late' ? '迟到已签' : '已签到')
+                        : (activeNode.record.status === 'early' ? '已提前签退' : '已签退')}
+                    </span>
                     <span className="punch-circle-clock">{formatShanghaiTime(activeNode.record.punchedAt)}</span>
                   </>
                 ) : activeNode.status === 'in_class' ? (
@@ -572,19 +681,19 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 ) : activeNode.status === 'missing' ? (
                   <>
                     <Clock size={30} />
-                    <span className="punch-circle-label">未签到</span>
+                    <span className="punch-circle-label">{activeNode.kind === 'out' ? '未签退' : '未签到'}</span>
                     <span className="punch-circle-clock">{activeNode.scheduledTime}</span>
                   </>
                 ) : (
                   <>
                     {!punching && activeNode.kind === 'in' && <Gem size={20} style={{ marginBottom: 1 }} />}
                     <span className="punch-circle-label" style={{ fontSize: 18 }}>
-                      {punching ? '定位中…' : activeNode.kind === 'in' ? '签到领灵石' : '签退攒灵石'}
+                      {punching ? '定位中…' : activeNode.kind === 'in' ? '签到' : willBeAbnormal ? '提前签退' : '签退'}
                     </span>
                     <span className="punch-circle-clock">{liveClock}</span>
                     {willBeAbnormal && !punching && (
-                      <span style={{ fontSize: 10, background: 'rgba(0,0,0,0.18)', padding: '1px 7px', borderRadius: 99 }}>
-                        当前将记为{willBeAbnormal}
+                      <span style={{ fontSize: 12, background: 'rgba(0,0,0,0.25)', padding: '1px 7px', borderRadius: 99 }}>
+                        {willBeAbnormal === '提前签退' ? `计划 ${activeNode.scheduledEnd}` : '将记为晚到'}
                       </span>
                     )}
                   </>
@@ -597,12 +706,17 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             )}
 
             {/* Location & Workstation Capsule */}
+            {activeNode.campusDay && <div className="day-hint">
+              {area ? '签到、抽查、签退可在以下区域任选' : '按今日主工位签到、抽查和签退'} · 18:00 后关闭打卡
+            </div>}
             <div className="checkin-loc-pill">
               <MapPin size={14} color={activeNode.missingLocation ? 'var(--red)' : 'var(--lark-blue)'} style={{ flexShrink: 0 }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                 {activeNode.missingLocation
-                  ? '尚未绑定工位与工作基地，请联系管理员'
-                  : `${activeNode.locationShortName || activeNode.locationName}${activeNode.workstationLabel ? ` · ${activeNode.workstationLabel}` : ''}`}
+                  ? activeNode.campusDay ? '日班区域不可用，请联系管理员' : `尚未绑定工位与工作${labels.site}，请联系管理员`
+                  : activeNode.workstationLabel && activeNode.locationId
+                    ? <SeatMapLink boot={boot} locationId={activeNode.locationId} focusUserId={data.user.id}>{activeNode.locationShortName || activeNode.locationName} · {activeNode.workstationLabel.split(' · ')[0]}</SeatMapLink>
+                    : area?.locationName || activeNode.locationShortName || activeNode.locationName}
               </span>
             </div>
 
@@ -614,11 +728,11 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               ) : activeNode.record ? (
                 <>
                   <StatusTag status={activeNode.record.status} />
-                  {activeNode.record.distance !== null && <> · 距基地 {activeNode.record.distance}m</>}
+                  {activeNode.record.distance !== null && <> · 距{labels.site} {activeNode.record.distance}m</>}
                 </>
-              ) : activeNode.notOpenYet ? (
+              ) : liveWindow.notOpenYet ? (
                 <>暂未到时间（签到可提前 1 小时开放）</>
-              ) : activeNode.status === 'missing' ? (
+              ) : activeNode.status === 'missing' || liveWindow.overdue ? (
                 <>该时段已结束，可直接发起补签</>
               ) : (
                 <>本时段 {activeNode.scheduledStart}–{activeNode.scheduledEnd}</>
@@ -626,20 +740,25 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             </div>
 
             {/* Inline Quick Actions */}
-            {(boot.mode === 'demo' && canTapCircle) || (['missing', 'late', 'early'].includes(activeNode.status) && !activeNode.correction) || activeNode.correction ? (
+            {(boot.mode === 'demo' && canTapCircle) || (['missing', 'late', 'early'].includes(activeNode.status) && (!activeNode.correction || activeNode.correction.status === 'rejected')) || activeNode.correction ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
                 {boot.mode === 'demo' && canTapCircle && (
-                  <button type="button" className="ud-btn sm" onClick={handleDemoQuickPunch} disabled={punching}>
+                  <button type="button" className="ud-btn sm" onClick={handleDemoQuickPunch} disabled={punching || boot.session.previewing}>
                     <Sparkles size={13} />演示一键{activeNode.kind === 'in' ? '签到' : '签退'}
                   </button>
                 )}
-                {['missing', 'late', 'early'].includes(activeNode.status) && !activeNode.correction && (
-                  <button type="button" className="ud-btn sm primary" onClick={() => openAppeal(activeNode)}>
-                    申请补签 / 申诉
+                {['missing', 'late', 'early'].includes(activeNode.status) && (!activeNode.correction || activeNode.correction.status === 'rejected') && (
+                  <button
+                    type="button"
+                    className="ud-btn sm primary"
+                    disabled={boot.session.previewing}
+                    onClick={() => openAppeal(activeNode)}
+                  >
+                    {activeNode.correction?.status === 'rejected' ? '重新申诉 / 补救卡' : '申请补签 / 申诉'}
                   </button>
                 )}
                 {activeNode.correction && (
-                  <span className="ud-tag blue">
+                  <span className={`ud-tag ${activeNode.correction.status === 'rejected' ? 'red' : 'blue'}`}>
                     补签：{activeNode.correction.status === 'pending' ? '审核中' : activeNode.correction.status === 'approved' ? '已通过' : '已驳回'}
                   </span>
                 )}
@@ -665,12 +784,12 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   key={node.key}
                   type="button"
                   className={`checkin-node-pill ${cls}`}
-                  onClick={() => setSelectedNodeKey(node.key)}
+                  onClick={() => { window.clearTimeout(successTimer.current); setSelectedNodeKey(node.key); }}
                 >
                   <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
                     {node.scheduledTime} {node.kind === 'in' ? '签' : '退'}
                   </span>
-                  <span style={{ fontSize: 11, color: node.record ? 'var(--green-ink)' : node.status === 'missing' ? 'var(--red-ink)' : 'var(--ink-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
+                  <span style={{ fontSize: 11, color: node.record ? (node.record.status === 'late' || node.record.status === 'early' ? 'var(--amber-ink)' : 'var(--green-ink)') : node.status === 'missing' ? 'var(--red-ink)' : 'var(--ink-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
                     {node.record
                       ? formatShanghaiTime(node.record.punchedAt).slice(0, 5)
                       : node.status === 'in_class'
@@ -678,7 +797,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                         : node.status === 'on_leave'
                           ? '请假免签'
                           : node.status === 'missing'
-                            ? '未签到'
+                            ? (node.kind === 'out' ? '未签退' : '未签到')
                             : isSelected ? '当前' : '待操作'}
                   </span>
                 </button>
@@ -689,10 +808,11 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       </div>
 
       {/* Slim Monthly Spirit Stone Card (Zero money mentions) */}
-      {data.eggSummary && !data.user.exemptAttendance && (() => {
+      {data.eggSummary && !needsSetup && !data.user.exemptAttendance && (() => {
         const td = data.eggSummary.today;
-        const pct = td.percent ?? Math.min(100, Math.round((td.hours / 8) * 100));
-        const compPct = td.completedPercent ?? Math.min(100, Math.round((td.hours / 8) * 100));
+        const target = data.eggSummary.fullHours ?? 8;
+        const pct = td.percent ?? Math.min(100, Math.round((td.hours / target) * 100));
+        const compPct = td.completedPercent ?? Math.min(100, Math.round((td.hours / target) * 100));
         const radius = 23;
         const circ = 2 * Math.PI * radius;
         const ringColor = pct >= 100 ? 'var(--green)' : td.stage === 'gathering' ? '#7f3bf5' : 'var(--lark-blue)';
@@ -703,19 +823,20 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--ink-secondary)' }}>
                     <Gem size={14} color="var(--purple-ink)" />
-                    <span>本月灵石（{data.eggSummary.month.month}）</span>
+                    <span>本月{labels.reward}（{data.eggSummary.month.month}）</span>
                     {(data.eggSummary.month.bonusEggs || 0) > 0 && (
                       <span className="ud-tag amber" style={{ fontSize: 10, padding: '1px 6px' }}>含彩蛋+{data.eggSummary.month.bonusEggs}</span>
                     )}
                   </div>
                   <div className="tabular" style={{ fontSize: 28, fontWeight: 700, color: 'var(--purple-ink)', lineHeight: 1.2, marginTop: 4, display: 'flex', alignItems: 'baseline', gap: 5 }}>
                     <span>{data.eggSummary.month.eggLabel}</span>
-                    <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-secondary)' }}>灵石</span>
+                    <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-secondary)' }}>{labels.reward}</span>
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 3 }}>
                     今日已锁定 <strong className="tabular" style={{ color: 'var(--ink-primary)' }}>{td.hours}h</strong>
                     {td.ongoingHours > 0 ? `（+${td.ongoingHours}h 进行中）` : ''}
-                    {' · '}本基地满 8h 得 {data.eggSummary.unitRmb} 灵石
+                    {!data.eggSummary.mixedRates && !!data.eggSummary.rates?.length &&
+                      <> · 满 {target} 小时得 {data.eggSummary.unitRmb} {labels.reward}</>}
                   </div>
                 </div>
 
@@ -746,8 +867,12 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                 </div>
               </div>
 
+              {data.eggSummary.mixedRates && <div className="site-rate-list">
+                {data.eggSummary.rates?.map((r,i) =>
+                  <span key={i}>{r.name} · 满 {r.fullHours} 小时得 {r.unit} {labels.reward}</span>)}
+              </div>}
               <div style={{ fontSize: 12, fontWeight: 500, color: td.stage === 'full' ? 'var(--green-ink)' : 'var(--purple-ink)', background: 'var(--bg-sidebar)', padding: '8px 10px', borderRadius: 8 }}>
-                {td.hint || `满 8h 可得 ${data.eggSummary.unitRmb} 灵石（超 2h 按比例）`}
+                {td.hint || `超过 2 小时按比例计发${labels.reward}，下月初可领取`}
               </div>
 
               {/* Previous Month Cash-Out Banner (only shown when prev month has balance) */}
@@ -757,20 +882,20 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', padding: '9px 11px', borderRadius: 8, background: pw.status === 'paid' ? 'var(--green-bg)' : 'var(--blue-bg)' }}>
                     <div style={{ fontSize: 12 }}>
                       <strong style={{ color: pw.status === 'paid' ? 'var(--green-ink)' : 'var(--lark-blue)' }}>
-                        上月 {pw.totalStones} 灵石
+                        上月 {pw.totalStones} {labelsFor(boot, pw.month).reward}
                       </strong>
                       <span style={{ color: 'var(--ink-secondary)', marginLeft: 6 }}>
-                        {pw.status === 'paid' ? '已发放' : pw.status === 'requested' ? '提现申请已提交' : '可申请提现'}
+                        {pw.status === 'paid' ? '已发放' : pw.status === 'requested' ? '领取申请已提交' : '可申请领取'}
                       </span>
                     </div>
                     {pw.canRequest ? (
                       <button
                         type="button"
                         className="ud-btn primary sm"
-                        disabled={requestingWithdraw}
+                        disabled={requestingWithdraw || boot.session.previewing}
                         onClick={() => handleRequestWithdrawal(pw.month)}
                       >
-                        {requestingWithdraw ? '提交中…' : '申请提现'}
+                        {requestingWithdraw ? '提交中…' : '申请领取'}
                       </button>
                     ) : (
                       <span className={`ud-tag ${pw.status === 'paid' ? 'green' : 'blue'}`}>
@@ -782,7 +907,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               })()}
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                <span>下月初（{data.eggSummary.nextWithdrawDate || '次月1日'}）可提现</span>
+                <span>下月初（{data.eggSummary.nextWithdrawDate || '次月1日'}）可领取</span>
                 <button
                   type="button"
                   className="ud-btn text sm"
@@ -800,13 +925,13 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       {/* Ultra-Clean Companion & Collapsible Focus Status Row */}
       {data.companionStats && !data.user.exemptAttendance && (
         <div className="ud-card">
-          <div className="ud-card-body" style={{ padding: '11px 14px', display: 'grid', gap: 10 }}>
+          <div className="ud-card-body companion-status" style={{ padding: '11px 14px', display: 'grid', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', minWidth: 0 }}>
                 <Users size={14} color="var(--lark-blue)" style={{ flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ overflowWrap: 'anywhere', lineHeight: 1.5 }}>
                   {data.companionStats.onlineCount > 0 ? (
-                    <>{data.companionStats.locationShortName} <strong className="tabular" style={{ color: 'var(--lark-blue)' }}>{data.companionStats.onlineCount}</strong> 位同学在工位</>
+                    <>{data.companionStats.locationShortName} <strong className="tabular" style={{ color: 'var(--lark-blue)' }}>{data.companionStats.onlineCount}</strong> 位同学已签到</>
                   ) : (
                     <>{data.companionStats.locationShortName} 暂无人在线</>
                   )}
@@ -855,8 +980,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
       )}
 
       {/* Quick Utility Shortcuts */}
-      <div style={{ display: 'grid', gridTemplateColumns: boot.session.role !== 'user' ? '1fr 1fr' : '1fr', gap: 10 }}>
-        {boot.session.role !== 'user' && (
+      <div style={{ display: 'grid', gridTemplateColumns: (boot.session.role !== 'user' || !!boot.session.managedLocationIds?.length) ? 'repeat(2, minmax(0, 1fr))' : '1fr', gap: 10 }}>
+        {(boot.session.role !== 'user' || !!boot.session.managedLocationIds?.length) && (
           <button
             type="button"
             className="ud-card"
@@ -867,8 +992,8 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
               <Armchair size={18} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>房间工位看板</div>
-              <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>查看各基地在线与共享工位</div>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>房间工位图</div>
+              <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>查看各{labels.site}在线与共享工位</div>
             </div>
           </button>
         )}
@@ -883,11 +1008,42 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
             <BookOpen size={18} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>我的课表标记</div>
-            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>标记上课中自动免签</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>{data.user.exemptAttendance && boot.session.role === 'org_admin' ? '课表变更审批' : '我的课表标记'}</div>
+            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{data.user.exemptAttendance && boot.session.role === 'org_admin' ? '查看与审批成员课表调整' : '标记上课中自动免签'}</div>
           </div>
         </button>
       </div>
+
+      {/* In-app Early Checkout Confirmation Drawer (replaces blocking window.confirm) */}
+      <Drawer
+        open={earlyConfirmMode !== null}
+        title="确认提前签退"
+        subtitle={activeNode ? `计划 ${activeNode.scheduledEnd} 签退` : ''}
+        onClose={() => setEarlyConfirmMode(null)}
+        footer={(
+          <>
+            <button type="button" className="ud-btn" onClick={() => setEarlyConfirmMode(null)}>继续在岗</button>
+            <button
+              type="button"
+              className="ud-btn primary"
+              style={{ background: 'var(--amber-ink)', borderColor: 'var(--amber-ink)' }}
+              disabled={punching}
+              onClick={async () => {
+                const mode = earlyConfirmMode;
+                setEarlyConfirmMode(null);
+                if (mode === 'demo') await executeDemoQuickPunch();
+                else if (mode === 'real') await executePunch();
+              }}
+            >
+              确认提前签退
+            </button>
+          </>
+        )}
+      >
+        <p style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--ink-secondary)' }}>
+          当前早于计划签退时间（<strong className="tabular">{activeNode?.scheduledEnd}</strong>），现在操作将记为「提前签退」，本段工时按实际签到至签退时间核算。确定现在签退吗？
+        </p>
+      </Drawer>
 
       {/* Appeal Drawer */}
       <Drawer
@@ -905,6 +1061,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
         }
       >
         <form id="appeal-form" onSubmit={submitAppeal}>
+          <CorrectionArea key={appealNode?.segmentIndex} areas={appealNode?.correctionAreas} />
           {(data.eggSummary?.cultivation?.makeupCoupons || 0) > 0 && (
             <div style={{ marginBottom: 14, padding: '10px 12px', borderRadius: 8, background: 'var(--purple-bg)', border: '1px solid #d9c2ff' }}>
               <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
@@ -919,7 +1076,7 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
                     使用 1 张「忘签补救卡」（当前剩余 {data.eggSummary?.cultivation?.makeupCoupons} 张）
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 }}>
-                    立即自动核验通过并恢复该节点工时，免等待审核、零打扰老师（记录同步留档）。
+                    按排班时间自动补签，不能补未来时间。如需修改实际时间，请取消勾选后提交审核。
                   </div>
                 </div>
               </label>
@@ -935,13 +1092,13 @@ export function CheckinPage({ boot, onToast, onNavigate }: CheckinPageProps) {
           </div>
           <div className="ud-field">
             <label className="ud-field-label">实际到岗/离岗时间</label>
-            <input type="time" className="ud-input" value={requestedTime} onChange={e => setRequestedTime(e.target.value)} required />
+            <input type="time" className="ud-input" disabled={useCoupon} value={useCoupon ? appealNode?.scheduledTime || '' : requestedTime} onChange={e => setRequestedTime(e.target.value)} required />
           </div>
           <div className="ud-field">
             <label className="ud-field-label">详细说明</label>
             <textarea
               className="ud-textarea"
-              placeholder="例如：08:55 已到工位，当时室内定位未刷新。"
+              placeholder="例如 08:55 已到指定区域，当时室内定位未刷新。"
               value={reasonDetail}
               onChange={e => setReasonDetail(e.target.value)}
               required

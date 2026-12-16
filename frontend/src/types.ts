@@ -17,6 +17,7 @@ export interface SessionInfo {
   avatarUrl: string;
   role: UserRole;
   actualRole: UserRole;
+  isTeacher?: boolean;
   managedGroupIds: string[];
   managedLocationIds: string[];
   groupId: string | null;
@@ -24,12 +25,28 @@ export interface SessionInfo {
   previewing: boolean;
 }
 
+export interface WorkbenchNotification {
+  id: string;
+  category: string;
+  title: string;
+  body: string;
+  actionLabel: string;
+  targetView: string;
+  tone: 'blue' | 'green' | 'orange' | 'purple' | 'red';
+  actorName: string;
+  readAt: string | null;
+  read: boolean;
+  createdAt: string;
+}
+
 export interface BootstrapData {
+  terms: import('./terms').DisplayTerms;
   mode: 'feishu' | 'demo';
   timezone: string;
   today: string;
   now: string;
   session: SessionInfo;
+  unreadNotificationsCount?: number;
   classSlots: ClassSlot[];
   memberTypeLabels: Record<string, string>;
   correctionReasons: Record<string, string>;
@@ -65,6 +82,7 @@ export interface UserWorkstation {
 }
 
 export interface UserProfile {
+  campusDay?: boolean;
   id: string;
   bound: boolean;
   name: string;
@@ -88,6 +106,8 @@ export interface UserProfile {
   managedLocationIds?: string[];
   isBootstrapAdmin: boolean;
   exemptAttendance: boolean;
+  manualExemptAttendance?: boolean;
+  autoExempt?: boolean;
   exemptReason: string;
   notes: string;
   active: boolean;
@@ -126,6 +146,9 @@ export interface LocationItem {
   indoorTolerant: boolean;
   color: string;
   eggUnitRmb?: number;
+  fullHours: number;
+  pendingFullHours?: number | null;
+  pendingFullHoursFrom?: string | null;
   allowedIps?: string;
   observedSubnets?: Array<{ subnet: string; count: number; lastSeenAt: string }>;
   layout: LocationLayout | null;
@@ -163,6 +186,11 @@ export interface WorkstationItem {
 }
 
 export interface AttendanceNode {
+  fullHours?: number;
+  campusArea?: boolean;
+  campusDay?: boolean;
+  allowedLocationIds?: string[];
+  correctionAreas?: Array<{ id: string; name: string }>;
   key: string;
   userId: string;
   userName: string;
@@ -223,5 +251,71 @@ export interface CourseItem {
   courseName: string;
   classroom: string;
   weekParity: 'all' | 'odd' | 'even';
+  semesterStart?: string;
+  startWeek?: number;
+  endWeek?: number;
   note?: string;
+}
+
+export interface ExamCourseItem {
+  id?: string;
+  examDate: string;
+  slotIndex: number;
+  courseName: string;
+  classroom: string;
+  note?: string;
+}
+
+export interface CourseChangeRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  employeeNo: string;
+  groupId: string;
+  groupName: string;
+  kind: 'regular' | 'exam';
+  approverScope: 'teacher_group' | 'group_leader';
+  approverLabel: string;
+  status: 'pending' | 'approved' | 'rejected' | 'canceled';
+  reason: string;
+  payload: {
+    courses?: any[];
+    examStartDate?: string;
+    examEndDate?: string;
+  };
+  prevSnapshot: {
+    courses?: any[];
+    examStartDate?: string;
+    examEndDate?: string;
+  };
+  reviewerId: string | null;
+  reviewerName: string;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  canReview: boolean;
+  canCancel: boolean;
+}
+
+export interface AcademicCalendar { semesterStart: string; weekCount: number }
+
+export interface CourseBundle {
+  calendar: AcademicCalendar;
+  slots: ClassSlot[];
+  courses: CourseItem[];
+  regular: {
+    courses: CourseItem[];
+    locked: boolean;
+    lockedAt: string | null;
+    pendingRequest: CourseChangeRequest | null;
+  };
+  exam: {
+    courses: ExamCourseItem[];
+    locked: boolean;
+    lockedAt: string | null;
+    examStartDate: string;
+    examEndDate: string;
+    pendingRequest: CourseChangeRequest | null;
+  };
 }

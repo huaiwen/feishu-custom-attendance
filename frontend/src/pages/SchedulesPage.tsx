@@ -1,3 +1,5 @@
+import { SeatMapLink } from '../components/SeatMap';
+import { labelsFor } from '../terms';
 import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Plus, Trash2, Calendar, Settings2, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
@@ -7,6 +9,20 @@ import { Drawer } from '../components/Drawer';
 interface Props {
   boot: BootstrapData;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
+}
+
+type ShiftDraft = {
+  start: string; end: string; locationMode: string; locationId: string;
+  locationIds?: string[]; campusSpotProb?: number;
+};
+
+function toDraft(s: ShiftDraft): ShiftDraft {
+  return { start: s.start, end: s.end, locationMode: s.locationMode || 'fixed', locationId: s.locationId || '',
+    locationIds: s.locationIds, campusSpotProb: s.campusSpotProb };
+}
+function dayShifts(): ShiftDraft[] {
+  const mode = { locationMode: 'campus', locationId: '', locationIds: [], campusSpotProb: 20 };
+  return [{ ...mode, start: '09:00', end: '12:00' }, { ...mode, start: '14:30', end: '17:30' }];
 }
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -22,6 +38,7 @@ function mondayOf(iso: string) {
 }
 
 export function SchedulesPage({ boot, onToast }: Props) {
+  const labels = labelsFor(boot);
   const isManager = boot.session.role !== 'user';
   const isOrgAdmin = boot.session.role === 'org_admin';
   const [tab, setTab] = useState<'calendar' | 'rules' | 'holidays'>('calendar');
@@ -29,6 +46,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
   const [groupFilter, setGroupFilter] = useState('');
   const [groups, setGroups] = useState<any[]>([]);
   const [locations, setLocations] = useState<LocationItem[]>([]);
+  const [allMembers, setAllMembers] = useState<any[]>([]);
   const [matrix, setMatrix] = useState<any>(null);
   const [rules, setRules] = useState<any[]>([]);
   const [holidays, setHolidays] = useState<any[]>([]);
@@ -38,15 +56,17 @@ export function SchedulesPage({ boot, onToast }: Props) {
   const [overrideTarget, setOverrideTarget] = useState<{ user: any; date: string; day: any } | null>(null);
   const [ovRest, setOvRest] = useState(false);
   const [ovNote, setOvNote] = useState('');
-  const [ovSegs, setOvSegs] = useState<Array<{ start: string; end: string; locationMode: string; locationId: string }>>([]);
+  const [ovSegs, setOvSegs] = useState<ShiftDraft[]>([]);
 
   // Rule Drawer
   const [ruleDrawer, setRuleDrawer] = useState<any>(null);
   const [rScopeType, setRScopeType] = useState<'group' | 'user'>('group');
   const [rScopeId, setRScopeId] = useState('');
+  const [rFrom, setRFrom] = useState('');
+  const [rTo, setRTo] = useState('');
   const [rName, setRName] = useState('工作日双时段（跟随主工位）');
   const [rWeekdays, setRWeekdays] = useState<number[]>([1, 2, 3, 4, 5]);
-  const [rSegs, setRSegs] = useState<Array<{ start: string; end: string; locationMode: string; locationId: string }>>([
+  const [rSegs, setRSegs] = useState<ShiftDraft[]>([
     { start: '09:00', end: '12:00', locationMode: 'primary_workstation', locationId: '' },
     { start: '14:30', end: '18:00', locationMode: 'primary_workstation', locationId: '' },
   ]);
@@ -68,25 +88,36 @@ export function SchedulesPage({ boot, onToast }: Props) {
     setLocations(lRes.locations);
     setHolidays(hRes.holidays);
     if (isManager) {
-      const rRes = await api<{ rules: any[] }>('/api/schedule-rules');
+      const [rRes, uRes] = await Promise.all([
+        api<{ rules: any[] }>('/api/schedule-rules'),
+        api<{ users: any[] }>('/api/users'),
+      ]);
       setRules(rRes.rules);
+      setAllMembers(uRes.users || []);
     }
   };
 
+  const [mobileDay, setMobileDay] = useState(boot.today);
+  const seq = React.useRef(0);
   const loadMatrix = async (start = weekStart, gid = groupFilter) => {
+    const current = ++seq.current;
     setLoading(true);
     try {
       const q = new URLSearchParams({ from: start, to: addDaysIso(start, 6), ...(gid ? { groupId: gid } : {}) });
       const res = await api(`/api/schedules/matrix?${q}`);
+      if (current !== seq.current) return;
+      setMobileDay(old => res.dates.includes(old) ? old : res.dates.includes(boot.today) ? boot.today : start);
       setMatrix(res);
     } catch (e: any) {
+      if (current !== seq.current) return;
+      setMatrix(null);
       onToast(e.message || '读取排班表失败', 'error');
     } finally {
-      setLoading(false);
+      if (current === seq.current) setLoading(false);
     }
   };
 
-  useEffect(() => { loadBase(); }, []);
+  useEffect(() => { loadBase().catch(e => onToast(e.message, 'error')); }, []);
   useEffect(() => { loadMatrix(); }, [weekStart, groupFilter]);
 
   const openCellOverride = (user: any, day: any) => {
@@ -95,7 +126,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
     setOvRest(day.isRestDay);
     setOvNote(day.note || '');
     setOvSegs(day.segments?.length
-      ? day.segments.map((s: any) => ({ start: s.start, end: s.end, locationMode: s.locationMode || 'fixed', locationId: s.locationId || '' }))
+      ? day.segments.map(toDraft)
       : [
           { start: '09:00', end: '12:00', locationMode: 'primary_workstation', locationId: '' },
           { start: '14:30', end: '18:00', locationMode: 'primary_workstation', locationId: '' },
@@ -111,7 +142,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
         userId: overrideTarget.user.id,
         date: overrideTarget.date,
         isRestDay: ovRest,
-        segments: ovRest ? [] : ovSegs.map(s => ({ ...s, locationId: s.locationMode === 'primary_workstation' ? null : s.locationId })),
+        segments: ovRest ? [] : ovSegs.map(s => ({ ...s, locationId: s.locationMode === 'fixed' ? s.locationId : null })),
         note: ovNote,
       });
       onToast('单日调班已生效', 'success');
@@ -139,13 +170,15 @@ export function SchedulesPage({ boot, onToast }: Props) {
     }
   };
 
-  const openNewRule = (rule?: any) => {
+  const openNewRule = (rule?: any, campus = false) => {
     setRuleDrawer(rule || { isNew: true });
-    setRScopeType(rule?.scopeType || 'group');
-    setRScopeId(rule?.scopeId || groups[0]?.id || '');
-    setRName(rule?.name || '工作日双时段（自动匹配主工位）');
+    setRScopeType(rule?.scopeType || (campus ? 'user' : 'group'));
+    setRScopeId(rule?.scopeId || (campus ? '' : groups[0]?.id || ''));
+    setRFrom(rule?.effectiveFrom || (campus ? addDaysIso(boot.today, 1) : ''));
+    setRTo(rule?.effectiveTo || '');
+    setRName(rule?.name || (campus ? '校内日班' : '工作日双时段（自动匹配主工位）'));
     setRWeekdays(rule?.weekdays || [1, 2, 3, 4, 5]);
-    setRSegs(rule?.segments?.map((s: any) => ({ start: s.start, end: s.end, locationMode: s.locationMode || 'primary_workstation', locationId: s.locationId || '' })) || [
+    setRSegs(campus ? dayShifts() : rule?.segments?.map(toDraft) || [
       { start: '09:00', end: '12:00', locationMode: 'primary_workstation', locationId: '' },
       { start: '14:30', end: '18:00', locationMode: 'primary_workstation', locationId: '' },
     ]);
@@ -160,12 +193,13 @@ export function SchedulesPage({ boot, onToast }: Props) {
         scopeId: rScopeId,
         name: rName,
         weekdays: rWeekdays,
-        segments: rSegs.map(s => ({ ...s, locationId: s.locationMode === 'primary_workstation' ? null : s.locationId })),
-        active: true,
+        segments: rSegs.map(s => ({ ...s, locationId: s.locationMode === 'fixed' ? s.locationId : null })),
+        active: ruleDrawer?.active ?? true,
+        effectiveFrom: rFrom, effectiveTo: rTo,
       };
       if (ruleDrawer?.isNew) {
         await api('/api/schedule-rules', payload, 'POST');
-        onToast('周期排班规则已创建并立即生效', 'success');
+        onToast(rFrom > boot.today ? `规则已创建，${rFrom} 起生效` : '周期排班规则已创建', 'success');
       } else {
         await api(`/api/schedule-rules/${encodeURIComponent(ruleDrawer.id)}`, payload, 'PATCH');
         onToast('排班规则已更新', 'success');
@@ -181,78 +215,157 @@ export function SchedulesPage({ boot, onToast }: Props) {
   };
 
   const handleDeleteRule = async (id: string) => {
+    if (saving || boot.session.previewing) return;
     if (!confirm('确定删除这条周期排班规则吗？')) return;
-    await api(`/api/schedule-rules/${encodeURIComponent(id)}`, {}, 'DELETE');
-    onToast('规则已删除', 'success');
-    await loadBase();
-    await loadMatrix();
+    setSaving(true);
+    try {
+      await api(`/api/schedule-rules/${encodeURIComponent(id)}`, {}, 'DELETE');
+      onToast('规则已删除', 'success');
+      await loadBase();
+      await loadMatrix();
+    } catch (err: any) {
+      onToast(err.message || '删除规则失败', 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleAddHoliday = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!hDate || !hName.trim()) return;
-    await api('/api/holidays', { date: hDate, name: hName.trim(), kind: hKind });
-    setHDate('');
-    setHName('');
-    onToast('节假日/调休日期已保存', 'success');
-    await loadBase();
-    await loadMatrix();
+    if (saving || boot.session.previewing || !hDate || !hName.trim()) return;
+    setSaving(true);
+    try {
+      await api('/api/holidays', { date: hDate, name: hName.trim(), kind: hKind });
+      setHDate('');
+      setHName('');
+      onToast('节假日/调休日期已保存', 'success');
+      await loadBase();
+      await loadMatrix();
+    } catch (err: any) {
+      onToast(err.message || '保存节假日失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteHoliday = async (date: string, name: string) => {
+    if (saving || boot.session.previewing) return;
+    if (!confirm(`确定删除「${date} · ${name}」吗？`)) return;
+    setSaving(true);
+    try {
+      await api(`/api/holidays/${encodeURIComponent(date)}`, {}, 'DELETE');
+      onToast('已删除该节假日/调休日期', 'success');
+      await loadBase();
+      await loadMatrix();
+    } catch (err: any) {
+      onToast(err.message || '删除失败', 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const renderSegmentEditor = (
-    segs: Array<{ start: string; end: string; locationMode: string; locationId: string }>,
-    setSegs: (v: any) => void,
-  ) => (
-    <div style={{ display: 'grid', gap: 8 }}>
+    segs: ShiftDraft[],
+    setSegs: (v: ShiftDraft[]) => void,
+  ) => {
+    const first = segs[0];
+    const campus = first?.locationMode === 'campus';
+    const ids = first?.locationIds || [];
+    const updateAll = (next: Partial<ShiftDraft>) => setSegs(segs.map(s => ({ ...s, ...next })));
+    const limits = campus ? { min: '06:00', max: '18:00' } : {};
+    return (
+    <div className="shift-editor">
+      <label className="day-toggle">
+        <input type="checkbox" checked={campus} onChange={e => {
+          const enabled = e.target.checked;
+          updateAll({ locationMode: enabled ? 'campus' : 'primary_workstation', locationId: '',
+            locationIds: enabled ? ids : undefined, campusSpotProb: enabled ? 20 : undefined });
+          if (enabled && setSegs === setRSegs && !rFrom) setRFrom(addDaysIso(boot.today, 1));
+        }} />
+        校内日班
+      </label>
+      {campus && <div className="day-settings">
+        <strong>允许签到的区域（可多选）</strong>
+        <div className="day-hint">无固定工位时，签到、抽查和签退可任选下列区域。分配工位后次日起按主工位考勤，撤销后次日恢复。</div>
+        <div className="day-zones">
+          {locations.map(loc => <label key={loc.id}>
+            <input type="checkbox" checked={ids.includes(loc.id)}
+              onChange={e => updateAll({ locationIds: e.target.checked ? [...ids, loc.id] : ids.filter(id => id !== loc.id) })} />
+            <span>{loc.name}<small className="zone-rate">半径 {loc.radius} 米 · 满 {loc.fullHours} 小时得 {loc.eggUnitRmb ?? 50} {labels.reward}</small></span>
+          </label>)}
+        </div>
+        <div className="day-hint">{!ids.length && '请至少勾选一个区域。'}{isOrgAdmin
+          ? `校园或宿舍范围可在「${labels.site}与工位」中新增或编辑，无需创建工位。`
+          : '需要新增校园或宿舍范围时，请联系组织管理员。'}每段按签到地点计算奖励。</div>
+        <label className="day-prob">每时段抽查概率
+          <input className="ud-input" type="number" min="1" max="100" step="1" required
+            value={first.campusSpotProb ?? ''} onChange={e => updateAll({ campusSpotProb: e.target.value ? Number(e.target.value) : undefined })} />%
+        </label>
+        <div className="day-hint">只在已签到、未签退的学习时段随机抽查。响应时间沿用分组设置。日班限 06:00–18:00，晚上无需打卡。</div>
+      </div>}
       {segs.map((s, idx) => (
         <div key={idx} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-sidebar)', border: '1px solid var(--border-subtle)', display: 'grid', gap: 8 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8, alignItems: 'center' }}>
-            <input type="time" className="ud-input" value={s.start} onChange={e => { const n = [...segs]; n[idx].start = e.target.value; setSegs(n); }} required />
-            <input type="time" className="ud-input" value={s.end} onChange={e => { const n = [...segs]; n[idx].end = e.target.value; setSegs(n); }} required />
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr) auto', gap: 8, alignItems: 'center' }}>
+            <input type="time" {...limits} aria-label={`时段${idx+1}签到`} className="ud-input" value={s.start} onChange={e => setSegs(segs.map((item, i) => i === idx ? { ...item, start: e.target.value } : item))} required />
+            <input type="time" {...limits} aria-label={`时段${idx+1}签退`} className="ud-input" value={s.end} onChange={e => setSegs(segs.map((item, i) => i === idx ? { ...item, end: e.target.value } : item))} required />
             {segs.length > 1 && (
-              <button type="button" className="ud-btn ghost sm" style={{ color: 'var(--red-ink)' }} onClick={() => setSegs(segs.filter((_, i) => i !== idx))}>
+              <button type="button" className="ud-btn ghost sm" style={{ color: 'var(--red-ink)' }} aria-label={`删除时段${idx+1}`} onClick={() => setSegs(segs.filter((_, i) => i !== idx))}>
                 <Trash2 size={14} />
               </button>
             )}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: s.locationMode === 'fixed' ? '1fr 1.2fr' : '1fr', gap: 8 }}>
+          {!campus && <div style={{ display: 'grid', gridTemplateColumns: s.locationMode === 'fixed' ? '1fr 1.2fr' : '1fr', gap: 8 }}>
             <select
               className="ud-select"
               value={s.locationMode}
               onChange={e => {
-                const n = [...segs];
-                n[idx].locationMode = e.target.value;
-                if (e.target.value === 'fixed' && !n[idx].locationId) n[idx].locationId = locations[0]?.id || '';
-                setSegs(n);
+                const nextMode = e.target.value;
+                setSegs(segs.map((item, i) => i === idx
+                  ? { ...item, locationMode: nextMode, locationId: nextMode === 'fixed' && !item.locationId ? (locations[0]?.id || '') : item.locationId }
+                  : item));
               }}
             >
-              <option value="primary_workstation">跟随成员主工位基地（推荐）</option>
-              <option value="fixed">指定固定工作基地</option>
+              <option value="primary_workstation">跟随成员主工位{labels.site}（推荐）</option>
+              <option value="fixed">指定固定工作{labels.site}</option>
             </select>
             {s.locationMode === 'fixed' && (
               <select
                 className="ud-select"
                 value={s.locationId}
-                onChange={e => { const n = [...segs]; n[idx].locationId = e.target.value; setSegs(n); }}
+                onChange={e => setSegs(segs.map((item, i) => i === idx ? { ...item, locationId: e.target.value } : item))}
                 required
               >
-                <option value="">选择地点</option>
+                <option value="">选择{labels.site}</option>
                 {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
             )}
-          </div>
+          </div>}
         </div>
       ))}
       <button
         type="button"
         className="ud-btn text sm"
         style={{ justifySelf: 'start' }}
-        onClick={() => setSegs([...segs, { start: '14:30', end: '18:00', locationMode: 'primary_workstation', locationId: '' }])}
+        onClick={() => setSegs([...segs, campus ? { ...first, start: '14:30', end: '17:30' } : { start: '14:30', end: '18:00', locationMode: 'primary_workstation', locationId: '' }])}
       >
-        <Plus size={13} />添加一个工作时段
+        <Plus size={13} />添加时段
       </button>
     </div>
-  );
+    );
+  };
+
+  const ruleScope = (r: any) => r.scopeType === 'group'
+    ? groups.find(g => g.id === r.scopeId)?.name || '分组规则'
+    : matrix?.users?.find((u: any) => u.id === r.scopeId)?.name || r.scopeName || '个人规则';
+  const ruleDetail = (r: any) => {
+    const first = r.segments[0];
+    return <>
+      {first?.locationMode === 'campus' && <div className="day-rule-info">
+        {first.locationIds.map((id: string) => locations.find(l => l.id === id)?.shortName || '区域已停用').join('、')} · 抽查 {first.campusSpotProb}%
+      </div>}
+      {(r.effectiveFrom || r.effectiveTo) && <div className="day-hint">{r.effectiveFrom || '即日'} 至 {r.effectiveTo || '长期'}</div>}
+    </>;
+  };
 
   return (
     <div>
@@ -275,9 +388,9 @@ export function SchedulesPage({ boot, onToast }: Props) {
       {tab === 'calendar' && (
         <div className="ud-card">
           <div className="ud-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <button className="ud-btn sm" onClick={() => setWeekStart(addDaysIso(weekStart, -7))}><ChevronLeft size={14} /></button>
-              <span className="tabular" style={{ fontWeight: 600, fontSize: 14, padding: '0 6px' }}>
+              <span className="tabular" style={{ fontWeight: 600, fontSize: 14, padding: '0 6px', whiteSpace: 'nowrap' }}>
                 {weekStart} — {addDaysIso(weekStart, 6)}
               </span>
               <button className="ud-btn sm" onClick={() => setWeekStart(addDaysIso(weekStart, 7))}><ChevronRight size={14} /></button>
@@ -299,7 +412,8 @@ export function SchedulesPage({ boot, onToast }: Props) {
             </div>
           </div>
 
-          <div className="ud-table-wrap">
+          {!loading && !matrix && <div className="ud-banner danger">未能读取排班表 <button className="ud-btn sm" onClick={() => loadMatrix()}>重试</button></div>}
+          {(loading || matrix) && <div className="ud-table-wrap desktop-only-table">
             {loading || !matrix ? (
               <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-secondary)' }}>正在计算排班矩阵…</div>
             ) : (
@@ -333,7 +447,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
                             <button
                               type="button"
                               onClick={() => openCellOverride(user, day)}
-                              disabled={!isManager || user.exemptAttendance}
+                              disabled={!isManager || user.exemptAttendance || boot.session.previewing}
                               style={{
                                 width: '100%', minHeight: 74, padding: 6, borderRadius: 6, textAlign: 'left',
                                 border: day.overrideId ? '1px solid var(--lark-blue-border)' : '1px solid var(--border-subtle)',
@@ -368,6 +482,10 @@ export function SchedulesPage({ boot, onToast }: Props) {
                                 ))
                               )}
                             </button>
+                            {!day.exempt && !day.isRestDay && day.segments.filter((s:any,i:number,all:any[]) =>
+                              s.locationId && s.workstationLabel && all.findIndex(a => a.locationId === s.locationId) === i)
+                              .map((s:any) => <SeatMapLink key={s.locationId} boot={boot} locationId={s.locationId}
+                                focusUserId={row.userId} initialDate={day.date}>{s.workstationLabel.split(' · ')[0]}</SeatMapLink>)}
                           </td>
                         ))}
                       </tr>
@@ -376,6 +494,40 @@ export function SchedulesPage({ boot, onToast }: Props) {
                 </tbody>
               </table>
             )}
+          </div>}
+          <div className="mobile-card-list shift-list">
+            {loading ? <p>正在读取排班…</p> : matrix && <>
+              {isManager && <div className="shift-days">
+                {matrix.dates.map((d: string, i: number) => <button key={d} aria-pressed={mobileDay === d}
+                  aria-label={`${d} 周${WEEKDAY_LABELS[i]}`} onClick={() => setMobileDay(d)}>
+                  <span>周{WEEKDAY_LABELS[i]}</span><strong>{d === boot.today ? '今' : d.slice(8)}</strong>
+                </button>)}
+              </div>}
+              {!matrix.rows.length && <p>当前范围内没有可显示的成员。</p>}
+              {matrix.rows.map((row: any) => {
+                const user = matrix.users.find((u:any) => u.id === row.userId);
+                if (!user) return null;
+                return row.days.map((d:any, i:number) => {
+                  if (isManager && d.date !== mobileDay) return null;
+                  const editable = isManager && !user.exemptAttendance && !boot.session.previewing;
+                  return <div className="shift-row" key={row.userId + d.date}>
+                    <div className="shift-row-head">
+                      <strong>{isManager ? user.name : `周${WEEKDAY_LABELS[i]}　${d.date.slice(5)}`}</strong>
+                      {d.date === boot.today && !isManager && <span className="ud-tag blue">今天</span>}
+                      {editable && <button className="ud-btn sm" onClick={() => openCellOverride(user,d)}>调班</button>}
+                    </div>
+                    {d.exempt ? '免签' : d.isRestDay || !d.segments.length ? (d.sourceLabel || '休息') : d.segments.map((seg:any, j:number) =>
+                      <div key={j} className="shift-line">
+                        <strong>{seg.start}–{seg.end}</strong>
+                        <span>{seg.workstationLabel && seg.locationId
+                          ? <SeatMapLink boot={boot} locationId={seg.locationId} focusUserId={row.userId} initialDate={d.date}>{seg.workstationLabel}</SeatMapLink>
+                          : seg.locationShortName || '未绑定工位'}
+                          {seg.inClassExempt ? <span style={{ whiteSpace: 'nowrap' }}> · 上课免签</span> : (seg.inOnLeave || seg.outOnLeave) ? <span style={{ whiteSpace: 'nowrap' }}> · 请假</span> : ''}</span>
+                      </div>)}
+                  </div>;
+                });
+              })}
+            </>}
           </div>
         </div>
       )}
@@ -387,11 +539,27 @@ export function SchedulesPage({ boot, onToast }: Props) {
               <Sparkles size={15} color="var(--lark-blue)" />
               <strong>一次配置长期生效，自动结合工位、节假日与课表计算每日排班</strong>
             </div>
-            <button className="ud-btn sm primary" style={{ marginLeft: 'auto' }} onClick={() => openNewRule()}>
+            <button className="ud-btn sm" style={{ marginLeft: 'auto' }} onClick={() => openNewRule(undefined, true)}>
+              <Plus size={14} />新建校内日班
+            </button>
+            <button className="ud-btn sm primary" onClick={() => openNewRule()}>
               <Plus size={14} />新建周期规则
             </button>
           </div>
-          <div className="ud-table-wrap">
+          <div className="mobile-card-list day-rules">
+            {!rules.length && <div className="day-hint">暂无周期排班规则</div>}
+            {rules.map(r => <div key={r.id} className="day-rule">
+              <div className="day-rule-title"><strong>{r.name}</strong><span className="ud-tag blue">{ruleScope(r)}</span></div>
+              <div>周{r.weekdays.map((d: number) => WEEKDAY_LABELS[d-1]).join('、')}</div>
+              <div>{r.segments.map((s: ShiftDraft) => `${s.start}–${s.end}`).join('　')}</div>
+              {ruleDetail(r)}
+              <div className="day-rule-actions">
+                <button className="ud-btn sm" onClick={() => openNewRule(r)}>编辑</button>
+                <button className="ud-btn text sm" onClick={() => handleDeleteRule(r.id)}>删除</button>
+              </div>
+            </div>)}
+          </div>
+          <div className="ud-table-wrap desktop-only-table">
             <table className="ud-table">
               <thead>
                 <tr>
@@ -407,10 +575,10 @@ export function SchedulesPage({ boot, onToast }: Props) {
                   <tr><td colSpan={5} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>尚未创建周期排班规则</td></tr>
                 ) : rules.map(r => (
                   <tr key={r.id}>
-                    <td><strong>{r.name}</strong></td>
+                    <td><strong>{r.name}</strong>{ruleDetail(r)}</td>
                     <td>
                       <span className="ud-tag blue">
-                        {r.scopeType === 'group' ? `分组：${groups.find(g => g.id === r.scopeId)?.name || r.scopeId}` : '个人专属规则'}
+                        {ruleScope(r)}
                       </span>
                     </td>
                     <td>{r.weekdays.map((d: number) => `周${WEEKDAY_LABELS[d - 1]}`).join('、')}</td>
@@ -418,7 +586,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                         {r.segments.map((s: any, i: number) => (
                           <span key={i} className="ud-tag gray tabular">
-                            {s.start}–{s.end} · {s.locationMode === 'primary_workstation' ? '跟随主工位' : (locations.find(l => l.id === s.locationId)?.shortName || '指定地点')}
+                            {s.start}–{s.end} · {s.locationMode === 'campus' ? '校内日班' : s.locationMode === 'primary_workstation' ? '跟随主工位' : (locations.find(l => l.id === s.locationId)?.shortName || '指定地点')}
                           </span>
                         ))}
                       </div>
@@ -446,18 +614,20 @@ export function SchedulesPage({ boot, onToast }: Props) {
                 <option value="holiday">放假（跳过排班）</option>
                 <option value="workday">调休（套用工作日）</option>
               </select>
-              <button type="submit" className="ud-btn primary"><Calendar size={14} />添加日期</button>
+              <button type="submit" className="ud-btn primary" disabled={saving || boot.session.previewing}><Calendar size={14} />{saving ? '保存中…' : '添加日期'}</button>
             </form>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               {holidays.length === 0 ? (
                 <span style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>暂无已配置的特殊节假日。</span>
               ) : holidays.map(h => (
                 <div key={h.date} className={`ud-tag ${h.kind === 'holiday' ? 'green' : 'amber'}`} style={{ padding: '4px 10px' }}>
-                  <span className="tabular">{h.date}</span> · {h.name}（{h.kind === 'holiday' ? '放假' : '调休上班'}）
+                  <span className="tabular">{h.date}</span> · {h.name}（{h.kind === 'holiday' ? '放假' : '调休工作日'}）
                   <button
                     type="button"
-                    style={{ border: 0, background: 'transparent', marginLeft: 4, color: 'inherit', padding: 0 }}
-                    onClick={async () => { await api(`/api/holidays/${h.date}`, {}, 'DELETE'); await loadBase(); await loadMatrix(); }}
+                    aria-label={`删除 ${h.date} ${h.name}`}
+                    disabled={saving || boot.session.previewing}
+                    style={{ border: 0, background: 'transparent', marginLeft: 4, color: 'inherit', padding: 0, cursor: 'pointer' }}
+                    onClick={() => handleDeleteHoliday(h.date, h.name)}
                   >
                     ×
                   </button>
@@ -495,7 +665,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
           </div>
           {!ovRest && (
             <div className="ud-field">
-              <label className="ud-field-label">当天签到/签退时段与基地</label>
+              <label className="ud-field-label">当天签到/签退时段与{labels.site}</label>
               {renderSegmentEditor(ovSegs, setOvSegs)}
             </div>
           )}
@@ -510,7 +680,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
       <Drawer
         open={Boolean(ruleDrawer)}
         title={ruleDrawer?.isNew ? '新建周期排班规则' : '编辑周期排班规则'}
-        subtitle="支持设置「跟随成员主工位」，一个组里在不同基地的成员各自匹配自己的工位"
+        subtitle={rSegs[0]?.locationMode === 'campus' ? '校内或宿舍均可学习，晚上无需打卡' : '个人规则优先于分组规则，单日调班优先于周期规则'}
         onClose={() => setRuleDrawer(null)}
         footer={
           <>
@@ -524,25 +694,32 @@ export function SchedulesPage({ boot, onToast }: Props) {
             <label className="ud-field-label">规则名称 *</label>
             <input className="ud-input" value={rName} onChange={e => setRName(e.target.value)} required />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.5fr)', gap: 10 }}>
             <div className="ud-field">
               <label className="ud-field-label">适用维度</label>
-              <select className="ud-select" value={rScopeType} onChange={e => setRScopeType(e.target.value as any)}>
+              <select className="ud-select" aria-label="适用维度" value={rScopeType} onChange={e => { setRScopeType(e.target.value as 'group' | 'user'); setRScopeId(''); }}>
                 <option value="group">整个管理分组</option>
                 <option value="user">单个成员专属</option>
               </select>
             </div>
             <div className="ud-field">
               <label className="ud-field-label">目标对象</label>
-              <select className="ud-select" value={rScopeId} onChange={e => setRScopeId(e.target.value)} required>
+              <select className="ud-select" aria-label="目标对象" value={rScopeId} onChange={e => setRScopeId(e.target.value)} required>
                 <option value="">请选择</option>
                 {rScopeType === 'group'
                   ? groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)
-                  : (matrix?.users || []).map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  : (allMembers.length ? allMembers : (matrix?.users || [])).map((u: any) => <option key={u.id} value={u.id} disabled={u.exemptAttendance && u.id !== rScopeId}>{u.name}{u.exemptAttendance && ' · 免签'}</option>)}
+                {rScopeType === 'user' && rScopeId && ruleDrawer?.scopeName && !(allMembers.length ? allMembers : (matrix?.users || [])).some((u:any) => u.id === rScopeId) &&
+                  <option value={rScopeId}>{ruleDrawer.scopeName}</option>}
               </select>
             </div>
           </div>
           <div className="ud-field">
+            <div className="day-dates">
+              <label>生效日期<input type="date" className="ud-input" value={rFrom} onChange={e => setRFrom(e.target.value)}
+                required={rSegs[0]?.locationMode === 'campus'} /></label>
+              <label>结束日期（可选）<input type="date" className="ud-input" min={rFrom} value={rTo} onChange={e => setRTo(e.target.value)} /></label>
+            </div>
             <label className="ud-field-label">生效星期</label>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
               {WEEKDAY_LABELS.map((label, idx) => {
@@ -553,7 +730,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
                     key={num}
                     type="button"
                     className={`ud-btn sm ${checked ? 'primary' : ''}`}
-                    style={{ padding: 0 }}
+                    aria-pressed={checked} style={{ padding: 0, minWidth: 0 }}
                     onClick={() => setRWeekdays(prev => checked ? prev.filter(x => x !== num) : [...prev, num].sort())}
                   >
                     周{label}

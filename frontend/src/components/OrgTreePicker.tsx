@@ -195,10 +195,17 @@ export function OrgTreePicker({ departments, users, selectedOpenIds, onChange }:
   }, [tree]);
 
   const selectedSet = useMemo(() => new Set(selectedOpenIds), [selectedOpenIds]);
-  const allUnimportedIds = useMemo(
-    () => [...new Set((users || []).filter(u => !u.imported).map(u => u.openId))],
-    [users],
-  );
+  const visibleUnimportedIds = useMemo(() => {
+    const out = new Set<string>();
+    const walk = (nodes: TreeNode[]) => {
+      for (const n of nodes) {
+        for (const id of n.unimportedIds) out.add(id);
+        walk(n.children);
+      }
+    };
+    walk(visibleTree);
+    return [...out];
+  }, [visibleTree]);
 
   const toggleIds = (ids: string[], check: boolean) => {
     const next = new Set(selectedOpenIds);
@@ -309,7 +316,7 @@ export function OrgTreePicker({ departments, users, selectedOpenIds, onChange }:
                     style={{ width: 15, height: 15, accentColor: 'var(--lark-blue)', flexShrink: 0 }}
                   />
                   <div className="lark-avatar sm" style={{ width: 24, height: 24, fontSize: 11 }}>
-                    {u.avatarUrl ? <img src={u.avatarUrl} alt="" /> : u.name.slice(-1)}
+                    {u.avatarUrl ? <img src={u.avatarUrl} alt="" /> : u.name.slice(0, 1)}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 500 }}>
@@ -348,10 +355,10 @@ export function OrgTreePicker({ departments, users, selectedOpenIds, onChange }:
         <button
           type="button"
           className="ud-btn sm"
-          disabled={allUnimportedIds.length === 0}
-          onClick={() => onChange(allUnimportedIds)}
+          disabled={visibleUnimportedIds.length === 0}
+          onClick={() => toggleIds(visibleUnimportedIds, true)}
         >
-          <CheckSquare size={13} />全选未导入（{allUnimportedIds.length}）
+          <CheckSquare size={13} />{search.trim() ? '全选当前搜索结果' : '全选未导入'}（{visibleUnimportedIds.length}）
         </button>
         <button
           type="button"

@@ -1,3 +1,5 @@
+import { SeatMap } from '../components/SeatMap';
+import { labelsFor } from '../terms';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Armchair, Plus, Layers, Edit3, Trash2, Search, X } from 'lucide-react';
 import { api } from '../api/client';
@@ -42,10 +44,12 @@ function expandSeatCodes(raw: string): string[] {
 }
 
 export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToast }: Props) {
+  const labels = labelsFor(boot);
   const [board, setBoard] = useState<any>(null);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [mapVersion, setMapVersion] = useState(0);
 
   const [deskDrawer, setDeskDrawer] = useState<any>(null);
   const [batchDrawer, setBatchDrawer] = useState(false);
@@ -71,15 +75,16 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
   const loadData = async () => {
     setLoading(true);
     try {
-      const q = new URLSearchParams({ locationId: location.id, date: boot.today, period: 'am' });
+      const q = new URLSearchParams({ locationId: location.id, date: boot.today });
       const [bRes, uRes] = await Promise.all([
         api(`/api/workstations/board?${q}`),
         api<{ users: UserProfile[] }>('/api/users?scope=assignable'),
       ]);
       setBoard(bRes);
       setUsers(uRes.users);
+      setMapVersion(v => v + 1);
     } catch (e: any) {
-      onToast(e.message || '加载基地工位配置失败', 'error');
+      onToast(e.message || `加载${labels.site}工位配置失败`, 'error');
     } finally {
       setLoading(false);
     }
@@ -206,7 +211,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
       <div className="ud-card" style={{ marginBottom: 16 }}>
         <div className="ud-toolbar">
           <button type="button" className="ud-btn sm" onClick={onBack}>
-            <ArrowLeft size={14} />返回基地列表
+            <ArrowLeft size={14} />返回{labels.site}列表
           </button>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <span style={{ width: 10, height: 10, borderRadius: 3, background: location.color, flexShrink: 0 }} />
@@ -232,6 +237,9 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
         <>
           <FloorplanBoard
             board={board}
+            renderView={startEdit => <SeatMap key={mapVersion} boot={boot} locationId={location.id}
+              onEdit={desk => openEditDesk(board.workstations.find((w:any) => w.id === desk.id))}
+              toolbar={plan => <button type="button" className="ud-btn sm primary" onClick={() => startEdit(plan)}>编辑排布图</button>}/>}
             editable={true}
             canBook={false}
             onSaveLayout={handleSaveLayout}
@@ -246,7 +254,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
             <div className="ud-card">
               <div className="ud-card-body" style={{ textAlign: 'center', padding: 44 }}>
                 <Armchair size={32} color="var(--ink-tertiary)" style={{ marginBottom: 10 }} />
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>本基地尚未建立工位</div>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>本{labels.site}尚未建立工位</div>
                 <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginBottom: 16 }}>
                   先批量建立工位（如 A1–F3、G1–G3、临时工位 T1/T2），再在上方排布图中摆放位置和窗户/办公室地标。
                 </p>
@@ -256,7 +264,8 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
               </div>
             </div>
           ) : (
-            groupedByZone.map(([zone, desks]) => (
+            <details className="seat-team"><summary>按分区管理工位（{board.workstations.length}）</summary>
+            {groupedByZone.map(([zone, desks]) => (
               <div key={zone} className="desk-zone">
                 <div className="desk-zone-title">
                   <span>{zone}</span>
@@ -294,7 +303,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
                   })}
                 </div>
               </div>
-            ))
+            ))}</details>
           )}
         </>
       )}

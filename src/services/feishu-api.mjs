@@ -23,37 +23,55 @@ function jsonPost(body, extraHeaders = {}) {
   };
 }
 
+const pendingTokens = new Map();
+
 async function feishuFetch(fetchFn, url, options, label) {
   let response;
   let data;
   try {
     response = await fetchFn(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(10_000) });
-    data = await response.json();
-  } catch {
+    const rawText = await response.text();
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      const err = new Error(`${label}失败（HTTP ${response.status}），请稍后重试`);
+      err.feishuCode = null;
+      err.httpStatus = response.status;
+      throw err;
+    }
+  } catch (caught) {
+    if (caught?.httpStatus) throw caught;
     const err = new Error(`${label}失败，请检查网络后重试`);
     err.feishuCode = null;
     throw err;
   }
   if (!response.ok || data?.code !== 0) {
     const code = Number.isInteger(data?.code) ? data.code : null;
-    const err = new Error(`${label}失败${code !== null ? `（错误码 ${code}）` : ''}，请检查应用配置与权限`);
+    const err = new Error(`${label}失败${code !== null ? `（错误码 ${code}）` : `（HTTP ${response.status}）`}，请检查应用配置与权限`);
     err.feishuCode = code;
+    err.httpStatus = response.status;
     throw err;
   }
   return data;
 }
 
-export async function getTenantToken({ appId, appSecret, fetch = globalThis.fetch }) {
+export async function getTenantToken({ appId, appSecret, fetch = globalThis.fetch, forceRefresh = false }) {
   checkCreds(appId, appSecret);
   const key = `tenant:${appId}:${createHash('sha256').update(appSecret).digest('hex')}`;
   let cached = credentialsCache.get(key);
-  if (!cached || cached.expiresAt <= Date.now()) {
-    const obtainedAt = Date.now();
-    const data = await feishuFetch(fetch, `${OPEN_API}/auth/v3/tenant_access_token/internal`, jsonPost({ app_id: appId, app_secret: appSecret }), '获取飞书应用凭证');
-    cached = cacheEntry(data.tenant_access_token, data.expire, obtainedAt);
-    credentialsCache.set(key, cached);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
-  return cached.value;
+  if (!pendingTokens.has(key)) {
+    pendingTokens.set(key, (async () => {
+      const obtainedAt = Date.now();
+      const data = await feishuFetch(fetch, `${OPEN_API}/auth/v3/tenant_access_token/internal`, jsonPost({ app_id: appId, app_secret: appSecret }), '获取飞书应用凭证');
+      const entry = cacheEntry(data.tenant_access_token, data.expire, obtainedAt);
+      credentialsCache.set(key, entry);
+      return entry.value;
+    })().finally(() => pendingTokens.delete(key)));
+  }
+  return pendingTokens.get(key);
 }
 
 export async function exchangeCode({ appId, appSecret, redirectUri, code, fetch = globalThis.fetch }) {
@@ -90,13 +108,20 @@ export async function exchangeBlockCode({ appId, appSecret, code, fetch = global
   if (!code?.trim()) throw new Error('缺少工作台登录授权码');
   const key = `block:${appId}:${createHash('sha256').update(appSecret).digest('hex')}`;
   let cached = credentialsCache.get(key);
-  if (!cached || cached.expiresAt <= Date.now()) {
-    const obtainedAt = Date.now();
-    const data = await feishuFetch(fetch, `${OPEN_API}/auth/v3/app_access_token/internal`, jsonPost({ app_id: appId, app_secret: appSecret }), '获取工作台应用凭证');
-    cached = cacheEntry(data.app_access_token, data.expire, obtainedAt);
-    credentialsCache.set(key, cached);
+  let tokenVal = cached && cached.expiresAt > Date.now() ? cached.value : null;
+  if (!tokenVal) {
+    if (!pendingTokens.has(key)) {
+      pendingTokens.set(key, (async () => {
+        const obtainedAt = Date.now();
+        const data = await feishuFetch(fetch, `${OPEN_API}/auth/v3/app_access_token/internal`, jsonPost({ app_id: appId, app_secret: appSecret }), '获取工作台应用凭证');
+        const entry = cacheEntry(data.app_access_token, data.expire, obtainedAt);
+        credentialsCache.set(key, entry);
+        return entry.value;
+      })().finally(() => pendingTokens.delete(key)));
+    }
+    tokenVal = await pendingTokens.get(key);
   }
-  const result = await feishuFetch(fetch, `${OPEN_API}/mina/v2/tokenLoginValidate`, jsonPost({ code }, { Authorization: `Bearer ${cached.value}` }), '工作台登录');
+  const result = await feishuFetch(fetch, `${OPEN_API}/mina/v2/tokenLoginValidate`, jsonPost({ code }, { Authorization: `Bearer ${tokenVal}` }), '工作台登录');
   if (!/^ou_[a-zA-Z0-9]+$/.test(result.data?.open_id || '') || !result.data?.tenant_key) {
     throw new Error('工作台身份响应不完整');
   }
@@ -234,7 +259,7 @@ export async function fetchFeishuDirectory({ appId, appSecret, fetch = globalThi
     await paginate('users/find_by_department', [['department_id', deptId]], page => {
       for (const raw of page.items || []) {
         if (rawSamples.length < 3) rawSamples.push(raw);
-        if (raw.status?.is_resigned || raw.status?.is_exited || raw.status?.is_frozen) continue;
+        if (!raw?.open_id || !raw?.name?.trim()) continue;
         const normalized = normalizeFeishuUser(raw, new Map(), [deptId]);
         const prev = users.get(normalized.openId);
         users.set(normalized.openId, {
@@ -251,7 +276,7 @@ export async function fetchFeishuDirectory({ appId, appSecret, fetch = globalThi
     const data = await get('users/batch', batch.map(id => ['user_ids', id]));
     for (const raw of data.items || []) {
       if (rawSamples.length < 3) rawSamples.push(raw);
-      if (raw.status?.is_resigned || raw.status?.is_exited || raw.status?.is_frozen) continue;
+      if (!raw?.open_id || !raw?.name?.trim()) continue;
       const normalized = normalizeFeishuUser(raw, new Map(), []);
       users.set(normalized.openId, normalized);
     }
@@ -323,6 +348,7 @@ export function applyDirectorySync(db, directory, actor, { importOpenIds = null,
       const remote = byOpenId.get(local.open_id);
       if (!remote) continue;
       const deptIdsJson = JSON.stringify(remote.departmentIds || []);
+      const remoteStatus = remote.feishuStatus || 'active';
       updateFeishuFields.run(
         remote.unionId, remote.userId, remote.name, remote.enName, remote.avatarUrl,
         remote.employeeNo, remote.employeeNo,
@@ -330,8 +356,15 @@ export function applyDirectorySync(db, directory, actor, { importOpenIds = null,
         remote.departmentPath, remote.departmentPath,
         remote.jobTitle, remote.jobTitle,
         remote.feishuWorkStation, remote.feishuWorkStation,
-        remote.feishuStatus || 'active', now, now, local.id,
+        remoteStatus, now, now, local.id,
       );
+      if (remoteStatus !== 'active') {
+        db.prepare("UPDATE users SET active = 0, role = 'user', updated_at = ? WHERE id = ?").run(now, local.id);
+        db.prepare('DELETE FROM group_admins WHERE user_id = ?').run(local.id);
+        db.prepare('DELETE FROM location_admins WHERE user_id = ?').run(local.id);
+        db.prepare('DELETE FROM workstation_assignments WHERE user_id = ?').run(local.id);
+        if (local.open_id) db.prepare('DELETE FROM sessions WHERE open_id = ?').run(local.open_id);
+      }
       updatedCount++;
     }
 
@@ -346,16 +379,17 @@ export function applyDirectorySync(db, directory, actor, { importOpenIds = null,
       `);
       for (const openId of importOpenIds) {
         const remote = byOpenId.get(openId);
-        if (!remote) continue;
+        if (!remote || (remote.feishuStatus && remote.feishuStatus !== 'active')) continue;
         const existing = db.prepare('SELECT * FROM users WHERE open_id = ?').get(openId);
         if (existing) {
           db.prepare('UPDATE users SET active = 1, group_id = COALESCE(?, group_id), updated_at = ? WHERE id = ?')
             .run(targetGroupId, now, existing.id);
         } else {
-          const inferredType = /教师|教授|老师|管理/.test(remote.departmentPath) ? 'teacher'
+          const isAdmin = adminOpenIds.includes(openId);
+          const inferredType = isAdmin ? 'teacher'
             : /博士/.test(remote.departmentPath) ? 'phd'
               : /硕士/.test(remote.departmentPath) ? 'master' : 'phd';
-          const role = adminOpenIds.includes(openId) ? 'org_admin' : 'user';
+          const role = isAdmin ? 'org_admin' : 'user';
           insertUser.run(
             randomUUID(), remote.openId, remote.unionId, remote.userId, remote.name, remote.enName,
             remote.avatarUrl, remote.employeeNo, JSON.stringify(remote.departmentIds || []),

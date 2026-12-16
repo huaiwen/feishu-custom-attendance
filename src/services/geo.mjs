@@ -80,7 +80,7 @@ export function distanceMeters(lat1, lon1, lat2, lon2) {
  */
 export function evaluateLocation(location, input, now = new Date()) {
   assertObject(input);
-  assert(location, '请选择有效的工作基地');
+  assert(location, '请选择有效的工作地点');
   const coordinateSystem = input.coordinateSystem;
   assert(coordinateSystem === 'wgs84' || coordinateSystem === 'gcj02', '定位坐标系必须为 wgs84 或 gcj02，请重新获取位置');
 
@@ -104,10 +104,10 @@ export function evaluateLocation(location, input, now = new Date()) {
   );
 
   const indoorTolerant = Boolean(location.indoor_tolerant ?? location.indoorTolerant ?? 1);
-  const maxAccuracy = indoorTolerant ? Math.max(location.radius, 200) : Math.min(location.radius, 100);
+  const maxAccuracy = indoorTolerant ? Math.min(Math.max(location.radius, 200), 500) : Math.min(location.radius, 100);
   assert(
     accuracy <= maxAccuracy,
-    `当前定位误差较大（约 ${Math.round(accuracy)} 米，需优于 ${maxAccuracy} 米），请靠近窗边或开阔处重试`,
+    `当前定位误差较大（约 ${Math.round(accuracy)} 米，需优于 ${maxAccuracy} 米），请靠近窗边或开阔处重试`, 400, 'LOW_ACCURACY',
   );
 
   const [lngAtCenter, latAtCenter] = gcoord.transform(
@@ -139,6 +139,6 @@ export function evaluateLocation(location, input, now = new Date()) {
 
   assert(
     false,
-    `当前位置不在「${location.name}」有效围栏范围内（距中心 ${Math.round(rawDistance)} 米，范围 ${location.radius} 米，定位误差 ±${Math.round(accuracy)} 米）`,
+    `当前位置不在「${location.name}」有效围栏范围内（距中心 ${Math.round(rawDistance)} 米，范围 ${location.radius} 米，定位误差 ±${Math.round(accuracy)} 米）`, 400, 'OUTSIDE_LOCATION',
   );
 }

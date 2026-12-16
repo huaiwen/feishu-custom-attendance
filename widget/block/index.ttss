@@ -19,10 +19,10 @@
 .progress { display: flex; flex-direction: row; align-items: center; width: 100%; height: 40px; flex-shrink: 0; }
 .count { display: flex; flex-direction: row; align-items: center; width: 0px; height: 40px; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0; }
 .number { height: 40px; flex-shrink: 0; font-size: 26px; line-height: 40px; font-weight: 600; color: #1456f0; }
-.count-detail { display: flex; flex-direction: column; height: 40px; margin-left: 8px; }
+.count-detail { display: flex; flex-direction: column; height: 40px; margin-left: 8px; min-width: 0; overflow: hidden; }
 /* Native Block text does not inherit its parent's font or color. */
-.count-label { height: 20px; flex-shrink: 0; font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; }
-.completed { height: 20px; flex-shrink: 0; font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; }
+.count-label { height: 20px; flex-shrink: 0; font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.completed { height: 20px; flex-shrink: 0; font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .next-place { width: 100%; height: 22px; margin-top: 4px; flex-shrink: 0; font-size: 14px; line-height: 22px; font-weight: 500; color: #1f2329; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .places { width: 100%; height: 20px; flex-shrink: 0; font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .action { display: flex; flex-direction: row; align-items: center; justify-content: center; width: 104px; height: 40px; margin-left: 12px; flex-shrink: 0; border-radius: 6px; background-color: #1456f0; }
@@ -31,7 +31,7 @@
 .secondary-label { color: #1456f0; }
 .retry { width: 100%; margin-left: 0; }
 .state { display: flex; flex-direction: column; justify-content: space-between; width: 100%; height: 86px; flex-shrink: 0; }
-.error { width: 100%; height: 44px; flex-shrink: 0; font-size: 14px; line-height: 22px; color: #646a73; }
+.error { width: 100%; height: 44px; flex-shrink: 0; font-size: 14px; line-height: 22px; color: #646a73; overflow: hidden; }
 .muted { width: 100%; height: 44px; flex-shrink: 0; font-size: 14px; line-height: 22px; color: #646a73; }
 /* The full layout uses the 240px body; compact frames keep their proven insets. */
 .expanded .count-detail { margin-left: 12px; }
@@ -54,4 +54,12 @@
 .has-leader .places { height: 16px; line-height: 16px; }
 .expanded.has-leader { height: 208px; }
 .has-leader .schedule { margin-top: 8px; }
+.expanded.has-leader .schedule { margin-top: 8px; }
 .expanded.has-leader .next-place { margin-top: 4px; }
+.notice-bar { display: flex; flex-direction: row; align-items: center; width: 100%; height: 20px; flex-shrink: 0; cursor: pointer; }
+.expanded .notice-bar { height: 18px; }
+.has-leader .notice-bar { height: 16px; }
+.has-leader .notice-text, .has-leader .notice-arrow { height: 16px; line-height: 16px; }
+.notice-badge { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background-color: #f54a45; color: #ffffff; font-size: 10px; line-height: 16px; font-weight: 600; text-align: center; flex-shrink: 0; margin-right: 6px; }
+.notice-text { width: 0px; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0; height: 18px; font-size: 12px; line-height: 18px; font-weight: 500; color: #1456f0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; cursor: pointer; }
+.notice-arrow { margin-left: 4px; height: 18px; font-size: 14px; line-height: 18px; color: #1456f0; flex-shrink: 0; cursor: pointer; }

@@ -161,6 +161,54 @@ CREATE TABLE IF NOT EXISTS user_courses (
 
 CREATE INDEX IF NOT EXISTS idx_user_courses_user ON user_courses(user_id);
 
+-- Exam-week personal timetable (concrete dates within exam period x IMU 4 major periods)
+CREATE TABLE IF NOT EXISTS user_exam_courses (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  exam_date TEXT NOT NULL,
+  slot_index INTEGER NOT NULL,
+  course_name TEXT NOT NULL,
+  classroom TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, exam_date, slot_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_exam_courses_user ON user_exam_courses(user_id, exam_date);
+
+-- Per-user lock state for regular & exam-week timetables (one-time self-setup, locked thereafter)
+CREATE TABLE IF NOT EXISTS user_course_locks (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- regular | exam
+  locked INTEGER NOT NULL DEFAULT 0,
+  locked_at TEXT,
+  exam_start_date TEXT NOT NULL DEFAULT '',
+  exam_end_date TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, kind)
+);
+
+-- Course modification approval requests (regular -> teacher group, exam -> group leader)
+CREATE TABLE IF NOT EXISTS course_change_requests (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- regular | exam
+  approver_scope TEXT NOT NULL, -- teacher_group | group_leader
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected | canceled
+  reason TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL,
+  prev_snapshot_json TEXT NOT NULL DEFAULT '{}',
+  reviewer_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  review_note TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_course_reqs_status ON course_change_requests(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_course_reqs_user ON course_change_requests(user_id, kind, status);
+
 CREATE TABLE IF NOT EXISTS shift_templates (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
@@ -434,3 +482,30 @@ CREATE TABLE IF NOT EXISTS spirit_withdrawals (
 );
 
 CREATE INDEX IF NOT EXISTS idx_withdrawals_month ON spirit_withdrawals(month, status);
+
+-- In-app workbench notification center (mirrors bot cards & works even when bot push is unavailable)
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  action_label TEXT NOT NULL DEFAULT '',
+  target_view TEXT NOT NULL DEFAULT '',
+  tone TEXT NOT NULL DEFAULT 'blue',
+  actor_name TEXT NOT NULL DEFAULT '',
+  dedup_key TEXT NOT NULL DEFAULT '',
+  read_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, read_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_dedup ON notifications(user_id, dedup_key);
+CREATE INDEX IF NOT EXISTS idx_punch_records_location ON punch_records(location_id);
+CREATE INDEX IF NOT EXISTS idx_group_admins_user ON group_admins(user_id);
+CREATE INDEX IF NOT EXISTS idx_location_admins_user ON location_admins(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_open_id ON sessions(open_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_nonces_expires ON oauth_nonces(expires_at);
+CREATE INDEX IF NOT EXISTS idx_spot_checks_date ON spot_checks(date);
+CREATE INDEX IF NOT EXISTS idx_reminder_deliveries_open_attempted ON reminder_deliveries(open_id, attempted_at);

@@ -1,3 +1,4 @@
+import { SeatFace, type PlanData } from './SeatPlan';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Save, Trash2, Plus, LayoutGrid, CheckCircle2, AlertTriangle, Clock, Sparkles, Layers, Edit3, Users } from 'lucide-react';
 import { formatShanghaiTime } from '../api/client';
@@ -6,6 +7,7 @@ import { Drawer } from './Drawer';
 
 interface FloorplanBoardProps {
   board: any;
+  renderView?: (edit: (data: PlanData) => void) => React.ReactNode;
   editable?: boolean;
   canBook?: boolean;
   onlyMyGroup?: boolean;
@@ -27,7 +29,7 @@ const LANDMARK_PRESETS = [
 ] as const;
 
 export function FloorplanBoard({
-  board,
+  board, renderView,
   editable = false,
   canBook = false,
   onlyMyGroup = false,
@@ -39,6 +41,7 @@ export function FloorplanBoard({
   currentUserId,
   isManager = false,
 }: FloorplanBoardProps) {
+  const [plan, setPlan] = useState<PlanData | null>(null);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<LocationLayout>(() => board.layout || { cols: 5, rows: 5, cells: [] });
@@ -143,6 +146,21 @@ export function FloorplanBoard({
     const clampedRowSpan = Math.max(1, Math.min(draft.rows - cellEditor.row, rowSpan));
     const clampedColSpan = Math.max(1, Math.min(draft.cols - cellEditor.col, colSpan));
 
+    // Prevent overlapping other placed cells when expanding rowSpan/colSpan
+    const otherCells = draft.cells.filter(c => c.id !== cellEditor.existing?.id);
+    const hasOverlap = otherCells.some(c => {
+      const r1 = c.row;
+      const r2 = c.row + (c.rowSpan || 1);
+      const c1 = c.col;
+      const c2 = c.col + (c.colSpan || 1);
+      return cellEditor.row < r2 && cellEditor.row + clampedRowSpan > r1
+        && cellEditor.col < c2 && cellEditor.col + clampedColSpan > c1;
+    });
+    if (hasOverlap) {
+      alert('所选跨行/跨列区域与已有工位或地标重叠，请缩小跨度或先移除相邻格子');
+      return;
+    }
+
     const nextCell: LayoutCell = kind === 'desk'
       ? {
           id: cellEditor.existing?.id || `desk-${Date.now()}`,
@@ -205,6 +223,11 @@ export function FloorplanBoard({
       );
     }
 
+    const seat = plan?.workstations.find(w => w.id === desk.id);
+    if (editing && seat) return <button key={cell.id} style={style} className="seat-tile" type="button"
+      onClick={() => openEditorForSlot(cell.row, cell.col, cell)}>
+      <SeatFace desk={seat} personal={false}/>
+    </button>;
     const activeBooking = desk.bookings?.[0];
 
     const clickable = editing || Boolean(onEditDesk);
@@ -241,7 +264,7 @@ export function FloorplanBoard({
           <span className="fp-desk-pill">
             {desk.status === 'online' && <><CheckCircle2 size={11} />在线</>}
             {desk.status === 'late' && <><Clock size={11} />晚到</>}
-            {desk.status === 'missing' && <><AlertTriangle size={11} />未签到</>}
+            {desk.status === 'missing' && <><AlertTriangle size={11} />缺卡</>}
             {desk.status === 'conflict' && <><AlertTriangle size={11} />冲突</>}
             {desk.status === 'expected' && '待签到'}
             {desk.status === 'available_temp' && '临时空闲'}
@@ -330,6 +353,7 @@ export function FloorplanBoard({
     );
   };
 
+  if (!editing && renderView) return <>{renderView(data => { setPlan(data); startEdit(); })}</>;
   if (!activeLayout && !editing) {
     if (!editable) return null;
     return (
@@ -339,7 +363,7 @@ export function FloorplanBoard({
             <LayoutGrid size={18} color="var(--lark-blue)" />
             <div>
               <div style={{ fontWeight: 600, fontSize: 14 }}>{board.locationName} · 尚未配置房间工位排布图</div>
-              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>摆放工位与「窗户 / 办公室」等地标块后，即可按真实房间位置实时上色查看在线与未签到状态。</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>摆放工位与「窗户 / 办公室」等地标块后，即可按真实房间位置实时上色查看在线与缺卡状态。</div>
             </div>
           </div>
           {editable && (
@@ -380,7 +404,16 @@ export function FloorplanBoard({
                 <input
                   type="number" min={2} max={12} className="ud-input tabular" style={{ width: 56, minHeight: 28, padding: '2px 6px' }}
                   value={draft.cols}
-                  onChange={e => setDraft({ ...draft, cols: Math.max(2, Math.min(12, Number(e.target.value) || 5)) })}
+                  onChange={e => {
+                    const nextCols = Math.max(2, Math.min(12, Number(e.target.value) || 5));
+                    setDraft(prev => ({
+                      ...prev,
+                      cols: nextCols,
+                      cells: prev.cells
+                        .filter(c => c.col < nextCols)
+                        .map(c => ({ ...c, colSpan: Math.min(c.colSpan || 1, nextCols - c.col) })),
+                    }));
+                  }}
                 />
               </label>
               <label style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -388,7 +421,16 @@ export function FloorplanBoard({
                 <input
                   type="number" min={2} max={16} className="ud-input tabular" style={{ width: 56, minHeight: 28, padding: '2px 6px' }}
                   value={draft.rows}
-                  onChange={e => setDraft({ ...draft, rows: Math.max(2, Math.min(16, Number(e.target.value) || 5)) })}
+                  onChange={e => {
+                    const nextRows = Math.max(2, Math.min(16, Number(e.target.value) || 5));
+                    setDraft(prev => ({
+                      ...prev,
+                      rows: nextRows,
+                      cells: prev.cells
+                        .filter(c => c.row < nextRows)
+                        .map(c => ({ ...c, rowSpan: Math.min(c.rowSpan || 1, nextRows - c.row) })),
+                    }));
+                  }}
                 />
               </label>
               {(board.workstations || []).some((w: any) => !placedDeskIds.has(w.id)) && (
@@ -405,7 +447,7 @@ export function FloorplanBoard({
             <>
               <div className="fp-legend">
                 <span className="fp-legend-item"><i className="fp-dot online" />在线 {board.summary.online}</span>
-                <span className="fp-legend-item"><i className="fp-dot missing" />未签到 {board.summary.missing}</span>
+                <span className="fp-legend-item"><i className="fp-dot missing" />缺卡 {board.summary.missing}</span>
                 <span className="fp-legend-item"><i className="fp-dot conflict" />冲突 {board.summary.conflict}</span>
                 <span className="fp-legend-item"><i className="fp-dot temp" />空闲 {board.summary.available}</span>
                 <span className="fp-legend-item" style={{ color: 'var(--purple-ink)' }}>
@@ -429,9 +471,9 @@ export function FloorplanBoard({
 
       <div className="ud-card-body" style={{ overflowX: 'auto' }}>
         <div
-          className="fp-grid"
+          className="fp-grid seat-edit-grid"
           style={{
-            gridTemplateColumns: `repeat(${layout.cols}, minmax(112px, 1fr))`,
+            gridTemplateColumns: `repeat(${layout.cols}, minmax(64px, 1fr))`,
             gridTemplateRows: `repeat(${layout.rows}, minmax(74px, auto))`,
           }}
         >
@@ -501,7 +543,7 @@ export function FloorplanBoard({
 
           {kind === 'desk' ? (
             <div className="ud-field">
-              <label className="ud-field-label">选择本基地工位 *</label>
+              <label className="ud-field-label">选择当前工位 *</label>
               <select className="ud-select" value={wsId} onChange={e => setWsId(e.target.value)} required>
                 <option value="">请选择工位</option>
                 {(board.workstations || [])
@@ -529,7 +571,7 @@ export function FloorplanBoard({
               )}
               {(board.workstations || []).filter((w: any) => !placedDeskIds.has(w.id) || w.id === cellEditor?.existing?.workstationId).length === 0 && (
                 <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span>本基地暂无可摆放工位</span>
+                  <span>此处暂无可摆放工位</span>
                   {onOpenBatchCreate && (
                     <button type="button" className="ud-btn sm" onClick={() => { setCellEditor(null); onOpenBatchCreate(); }}>
                       <Layers size={12} />去批量建工位

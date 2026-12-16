@@ -1,0 +1,29 @@
+.shift-editor, .day-settings { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+.shift-editor input, .day-dates input { min-width: 0; max-width: 100%; }
+.day-toggle, .day-prob, .day-zones label { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+.day-toggle { font-weight: 600; }
+.day-toggle input, .day-zones input { flex-shrink: 0; accent-color: var(--lark-blue); width: 17px; height: 17px; margin: 0; }
+.day-settings { padding: 12px; border-radius: 10px; background: var(--bg-sidebar); border: 1px solid var(--border-subtle); }
+.day-zones label { padding: 6px 0; line-height: 1.45; overflow-wrap: anywhere; border-bottom: 1px solid var(--border-subtle); }
+.day-prob input { width: 80px; margin-left: auto; }
+.day-dates { display: grid; gap: 8px; grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 10px; }
+.day-dates label { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; font-size: 13px; }
+.day-dates input { width: 100%; }
+.day-hint, .day-rule-info { color: var(--ink-secondary); line-height: 1.6; font-size: 13px; overflow-wrap: anywhere; white-space: normal; }
+.day-rule-info { color: var(--lark-blue); }
+.day-rule { display: grid; gap: 5px; padding: 6px 2px 14px; border-bottom: 1px solid var(--border-subtle); line-height: 1.5; }
+.day-rule:last-child { border-bottom: none; }
+.day-rule-title, .day-rule-actions, .day-person { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+.day-rule-actions { margin-top: 5px; }
+.day-summary { padding: 16px; margin-bottom: 14px; }
+.day-summary h2 { margin: 0 0 4px; font-size: 16px; }
+.day-summary details { border-top: 1px solid var(--border-subtle); margin-top: 8px; }
+.day-summary summary { cursor: pointer; padding: 12px 0 6px; font-weight: 600; overflow-wrap: anywhere; }
+.day-person { padding: 8px 0; }
+.day-person strong { margin-right: auto; }
+.day-person time { font-variant-numeric: tabular-nums; color: var(--ink-secondary); }
+@media (max-width: 440px) {
+  .day-dates { grid-template-columns: minmax(0,1fr); }
+  .shift-editor input[type="time"] { padding: 6px; width: 100%; }
+  .day-toggle, .day-zones label { min-height: 44px; }
+}

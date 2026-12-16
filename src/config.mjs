@@ -49,14 +49,20 @@ export function loadConfig(env = process.env, options = {}) {
 
   let baseUrl = '';
   if (feishuEnabled) {
-    const parsed = new URL(env.BASE_URL.trim());
+    let parsed;
+    try {
+      parsed = new URL(env.BASE_URL.trim());
+    } catch {
+      throw new Error('BASE_URL 必须是有效的 HTTPS 根地址，例如 https://14.103.72.107:8443');
+    }
     if (parsed.protocol !== 'https:' || parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) {
       throw new Error('BASE_URL 必须是 HTTPS 根地址，例如 https://14.103.72.107:8443');
     }
     baseUrl = parsed.origin;
   }
 
-  const port = Number(env.PORT ?? 4173);
+  const rawPort = env.PORT === undefined ? undefined : String(env.PORT).trim();
+  const port = rawPort === undefined || rawPort === '' ? 4173 : Number(rawPort);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('PORT 必须是有效端口');
   }
@@ -92,11 +98,21 @@ export function loadConfig(env = process.env, options = {}) {
 
   const widgetOrigin = env.FEISHU_WIDGET_ORIGIN?.trim() || '';
   if (widgetOrigin) {
-    const parsed = new URL(widgetOrigin);
-    if (!feishuEnabled || parsed.protocol !== 'https:' || parsed.origin !== widgetOrigin || !parsed.hostname.endsWith('.feishu.cn')) {
+    let parsed;
+    try {
+      parsed = new URL(widgetOrigin);
+    } catch {
+      throw new Error('FEISHU_WIDGET_ORIGIN 格式无效，请填写完整 HTTPS 飞书企业域名');
+    }
+    if (!feishuEnabled || parsed.protocol !== 'https:' || parsed.origin !== widgetOrigin || (!parsed.hostname.endsWith('.feishu.cn') && !parsed.hostname.endsWith('.larksuite.com'))) {
       throw new Error('工作台小组件需要飞书应用和完整 HTTPS 飞书企业域名');
     }
   }
+
+  const trustedProxyIps = (env.TRUSTED_PROXY_IPS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
 
   const mode = feishuEnabled ? 'feishu' : 'demo';
   const dbPath = options.dbPath || env.DB_PATH?.trim() || join(PROJECT_ROOT, 'data', mode === 'demo' ? 'demo.db' : 'attendance.db');
@@ -116,5 +132,6 @@ export function loadConfig(env = process.env, options = {}) {
     remindersEnabled: env.REMINDERS_ENABLED === 'true',
     workflows,
     widgetOrigin,
+    trustedProxyIps,
   };
 }

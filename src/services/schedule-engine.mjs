@@ -1,10 +1,15 @@
+import { fullHoursFor, loadRewardHours } from './reward-hours.mjs';
+import { loadCampusHistory, resolveCampusSegment, validateCampusSegment } from './campus.mjs';
+import { getTerms } from './terms.mjs';
 import { randomUUID } from 'node:crypto';
-import { IMU_CLASS_SLOTS, formatPrefixedSeatCode } from '../db/index.mjs';
+import { IMU_CLASS_SLOTS, formatPrefixedSeatCode, withTransaction } from '../db/index.mjs';
 import { assert, assertObject, cleanText, cleanBoolean } from './errors.mjs';
 import { validDate, timeToMinutes, isoWeekday, enumerateDates, shanghaiTimestampMs } from './geo.mjs';
 import { courseAppliesOnDate } from './workstations.mjs';
+import { readRegularCourseRows } from './courses.mjs';
 
 export function validateSegments(rawSegments, db, { allowPrimaryMode = true } = {}) {
+  const { site } = getTerms(db);
   assert(Array.isArray(rawSegments) && rawSegments.length >= 1 && rawSegments.length <= 8, '每天应设置 1 至 8 个排班时段');
   const activeLocs = new Set(db.prepare('SELECT id FROM locations WHERE archived = 0').all().map(r => r.id));
 
@@ -13,15 +18,22 @@ export function validateSegments(rawSegments, db, { allowPrimaryMode = true } = 
     const startMin = timeToMinutes(seg.start);
     const endMin = timeToMinutes(seg.end);
     assert(startMin < endMin, '时段结束时间必须晚于开始时间（不支持跨天班次）');
+    if (seg.locationMode === 'campus') return validateCampusSegment(seg, activeLocs);
     const locationMode = seg.locationMode === 'primary_workstation' ? 'primary_workstation' : 'fixed';
     if (locationMode === 'primary_workstation') {
-      assert(allowPrimaryMode, '当前排班需要指定具体工作基地');
+      assert(allowPrimaryMode, `当前排班需要指定具体工作${site}`);
       return { start: seg.start, end: seg.end, locationMode: 'primary_workstation', locationId: null };
     }
-    assert(typeof seg.locationId === 'string' && activeLocs.has(seg.locationId), '请选择有效的工作基地');
+    assert(typeof seg.locationId === 'string' && activeLocs.has(seg.locationId), `请选择有效的工作${site}`);
     return { start: seg.start, end: seg.end, locationMode: 'fixed', locationId: seg.locationId };
   }).sort((a, b) => a.start.localeCompare(b.start));
 
+  if (segments.some(s => s.locationMode === 'campus')) {
+    const first = segments[0];
+    assert(segments.every(s => s.locationMode === 'campus'
+      && s.campusSpotProb === first.campusSpotProb
+      && JSON.stringify(s.locationIds) === JSON.stringify(first.locationIds)), '校内日班全日使用同一组区域和抽查规则');
+  }
   for (let i = 1; i < segments.length; i++) {
     assert(segments[i - 1].end <= segments[i].start, '同一天的排班时段不能重叠');
   }
@@ -85,6 +97,8 @@ export function loadScheduleContext(db, userIds, from, to) {
   const workstationsByUser = new Map();
   const bookingsByUserDate = new Map();
   const coursesByUser = new Map();
+  const examCoursesByUser = new Map();
+  const examPeriodByUser = new Map();
   const overridesByKey = new Map();
   const leavesByUser = new Map();
 
@@ -115,12 +129,28 @@ export function loadScheduleContext(db, userIds, from, to) {
       bookingsByUserDate.get(key).push(row);
     }
 
-    const courseRows = db.prepare(`
-      SELECT * FROM user_courses WHERE user_id IN (${placeholders}) ORDER BY weekday ASC, slot_index ASC
-    `).all(...userIds);
+    const courseRows = readRegularCourseRows(db, userIds);
     for (const row of courseRows) {
       if (!coursesByUser.has(row.user_id)) coursesByUser.set(row.user_id, []);
       coursesByUser.get(row.user_id).push(row);
+    }
+
+    const examCourseRows = db.prepare(`
+      SELECT * FROM user_exam_courses
+      WHERE user_id IN (${placeholders}) AND exam_date >= ? AND exam_date <= ?
+      ORDER BY exam_date ASC, slot_index ASC
+    `).all(...userIds, from, to);
+    for (const row of examCourseRows) {
+      if (!examCoursesByUser.has(row.user_id)) examCoursesByUser.set(row.user_id, []);
+      examCoursesByUser.get(row.user_id).push(row);
+    }
+
+    const examLockRows = db.prepare(`
+      SELECT user_id, exam_start_date, exam_end_date FROM user_course_locks
+      WHERE user_id IN (${placeholders}) AND kind = 'exam' AND exam_start_date != '' AND exam_end_date != ''
+    `).all(...userIds);
+    for (const row of examLockRows) {
+      examPeriodByUser.set(row.user_id, { startDate: row.exam_start_date, endDate: row.exam_end_date });
     }
 
     const overrideRows = db.prepare(`
@@ -163,10 +193,14 @@ export function loadScheduleContext(db, userIds, from, to) {
 
   return {
     locationsById,
+    hoursHistory: loadRewardHours(db),
+    campusHistory: loadCampusHistory(db, userIds),
     groupsById,
     workstationsByUser,
     bookingsByUserDate,
     coursesByUser,
+    examCoursesByUser,
+    examPeriodByUser,
     holidaysByDate,
     rules,
     overridesByKey,
@@ -182,8 +216,11 @@ function formatDeskLabel(ws, location, isBooked = false) {
 }
 
 function resolveSegmentLocation(seg, userWorkstations, dayBookings, locationsById) {
+  const spansBoth = seg.start < '13:00' && seg.end > '13:00';
   const period = seg.start < '13:00' ? 'am' : 'pm';
-  const matchingBooking = (dayBookings || []).find(b => b.period === period || b.period === 'full') || null;
+  const matchingBooking = spansBoth
+    ? ((dayBookings || []).find(b => b.period === 'full') || (dayBookings || []).find(b => b.period === 'am' || b.period === 'pm') || null)
+    : ((dayBookings || []).find(b => b.period === period || b.period === 'full') || null);
 
   let locationId = seg.locationId || null;
   let workstation = null;
@@ -234,26 +271,67 @@ function findLeaveForNode(leaves, date, hhmm) {
   return leaves.find(l => l.startMs <= ts && ts <= l.endMs) || null;
 }
 
-function findOverlappingCourses(courses, date, segStart, segEnd) {
-  if (!courses || courses.length === 0) return [];
+export function isUserInExamWeek(userId, date, ctx) {
+  const personal = ctx?.examPeriodByUser?.get(userId);
+  if (personal && personal.startDate && personal.endDate && date >= personal.startDate && date <= personal.endDate) {
+    return true;
+  }
+  return false;
+}
+
+export function getEffectiveDayCourses(userId, date, ctx) {
+  if (isUserInExamWeek(userId, date, ctx)) {
+    const exams = (ctx?.examCoursesByUser?.get(userId) || []).filter(c => c.exam_date === date);
+    return exams.map(c => {
+      const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
+      return {
+        slotIndex: c.slot_index,
+        slotLabel: slot?.label || '',
+        period: slot?.period || (c.slot_index <= 2 ? 'am' : 'pm'),
+        start: slot?.start || '',
+        end: slot?.end || '',
+        courseName: c.course_name.startsWith('[考试]') ? c.course_name : `[考试] ${c.course_name}`,
+        classroom: c.classroom || '',
+        isExam: true,
+      };
+    });
+  }
+  const regular = ctx?.coursesByUser?.get(userId) || [];
+  return regular
+    .filter(c => courseAppliesOnDate(c, date))
+    .map(c => {
+      const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
+      return {
+        slotIndex: c.slot_index,
+        slotLabel: slot?.label || '',
+        period: slot?.period || (c.slot_index <= 2 ? 'am' : 'pm'),
+        start: slot?.start || '',
+        end: slot?.end || '',
+        courseName: c.course_name,
+        classroom: c.classroom || '',
+        isExam: false,
+      };
+    });
+}
+
+function findOverlappingCourses(dayCourses, segStart, segEnd) {
+  if (!dayCourses || dayCourses.length === 0) return [];
   const segStartMin = timeToMinutes(segStart);
   const segEndMin = timeToMinutes(segEnd);
   const matches = [];
-  for (const c of courses) {
-    if (!courseAppliesOnDate(c, date)) continue;
-    const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
-    if (!slot) continue;
-    const cStart = timeToMinutes(slot.start);
-    const cEnd = timeToMinutes(slot.end);
-    // Overlap check (also consider AM/PM slot alignment: e.g. 08:00-09:40 overlaps 09:00-12:00)
+  for (const c of dayCourses) {
+    if (!c.start || !c.end) continue;
+    const cStart = timeToMinutes(c.start);
+    const cEnd = timeToMinutes(c.end);
     if (cStart < segEndMin && cEnd > segStartMin) {
       matches.push({
-        slotIndex: c.slot_index,
-        slotLabel: slot.label,
-        start: slot.start,
-        end: slot.end,
-        courseName: c.course_name,
+        slotIndex: c.slotIndex,
+        slotLabel: c.slotLabel,
+        start: c.start,
+        end: c.end,
+        courseName: c.courseName,
         classroom: c.classroom || '',
+        isExam: Boolean(c.isExam),
       });
     }
   }
@@ -261,13 +339,14 @@ function findOverlappingCourses(courses, date, segStart, segEnd) {
 }
 
 export function isTeacherGroupName(name) {
-  return /教师|老师/.test(String(name || ''));
+  // 仅精确匹配专用教师组名称，不再误伤“张老师课题组”等学生分组
+  return /^(?:教师|教职工)(?:组|团队)?$/.test(String(name || '').trim());
 }
 
 export function isEffectivelyExempt(user, groupsById = null) {
   if (!user) return false;
   if (user.exempt_attendance) return true;
-  if (user.member_type === 'teacher') return true;
+  if (user.member_type === 'teacher' || user.role === 'org_admin') return true;
   const grp = user.group_id && groupsById ? groupsById.get(user.group_id) : null;
   if (grp && isTeacherGroupName(grp.name)) return true;
   return false;
@@ -275,7 +354,7 @@ export function isEffectivelyExempt(user, groupsById = null) {
 
 export function resolveUserDaySchedule(user, date, ctx) {
   if (isEffectivelyExempt(user, ctx?.groupsById)) {
-    const reason = user.exempt_reason || '教师组免签';
+    const reason = user.exempt_reason || '教师/管理员免签';
     return {
       userId: user.id,
       date,
@@ -293,15 +372,17 @@ export function resolveUserDaySchedule(user, date, ctx) {
   const userWs = ctx.workstationsByUser.get(user.id) || [];
   const dayBookings = ctx.bookingsByUserDate.get(`${user.id}:${date}`) || [];
   const leaves = ctx.leavesByUser.get(user.id) || [];
-  const courses = ctx.coursesByUser.get(user.id) || [];
+  const dayCourses = getEffectiveDayCourses(user.id, date, ctx);
   const group = user.group_id ? ctx.groupsById.get(user.group_id) : null;
   const classExemptMode = group?.class_exempt_mode || 'any_overlap';
 
   const enrichSegments = rawSegs => rawSegs.map((seg, index) => {
-    const resolved = resolveSegmentLocation(seg, userWs, dayBookings, ctx.locationsById);
+    const resolved = seg.locationMode === 'campus'
+      ? resolveCampusSegment(seg, user.id, date, ctx, resolveSegmentLocation)
+      : resolveSegmentLocation(seg, userWs, dayBookings, ctx.locationsById);
     const inLeave = findLeaveForNode(leaves, date, resolved.start);
     const outLeave = findLeaveForNode(leaves, date, resolved.end);
-    const overlappingCourses = findOverlappingCourses(courses, date, resolved.start, resolved.end);
+    const overlappingCourses = findOverlappingCourses(dayCourses, resolved.start, resolved.end);
 
     const exemptByClass = classExemptMode === 'any_overlap'
       ? overlappingCourses.length > 0
@@ -309,8 +390,13 @@ export function resolveUserDaySchedule(user, date, ctx) {
         ? overlappingCourses.length >= 2
         : false;
 
+    const activeCampusLocs = resolved.campusArea
+      ? seg.locationIds.map(id => ctx.locationsById.get(id)).filter(loc => loc && !loc.archived)
+      : [];
     return {
       ...resolved,
+      correctionAreas: resolved.campusArea ? activeCampusLocs.map(loc => ({ id: loc.id, name: loc.name })) : undefined,
+      fullHours: fullHoursFor(ctx.hoursHistory, resolved.campusArea ? activeCampusLocs[0]?.id : resolved.locationId, date),
       segmentIndex: index,
       inOnLeave: Boolean(inLeave),
       inLeaveId: inLeave?.approvalId || null,
@@ -368,15 +454,25 @@ export function resolveUserDaySchedule(user, date, ctx) {
   }
 
   const weekday = holiday?.kind === 'workday' ? 1 : isoWeekday(date);
-  const matchesRule = r => {
-    if (!r.weekdays.includes(weekday)) return false;
+  const matchesRule = (r, targetWeekday = weekday) => {
+    if (!r.weekdays.includes(targetWeekday)) return false;
+    if (r.effective_from && date < r.effective_from) return false;
+    if (r.effective_to && date > r.effective_to) return false;
+    return true;
+  };
+  const matchesAnyWorkdayRule = r => {
+    if (!r.weekdays.some(d => d >= 1 && d <= 5)) return false;
     if (r.effective_from && date < r.effective_from) return false;
     if (r.effective_to && date > r.effective_to) return false;
     return true;
   };
 
-  const rule = ctx.rules.find(r => r.scope_type === 'user' && r.scope_id === user.id && matchesRule(r))
+  let rule = ctx.rules.find(r => r.scope_type === 'user' && r.scope_id === user.id && matchesRule(r))
     || (user.group_id ? ctx.rules.find(r => r.scope_type === 'group' && r.scope_id === user.group_id && matchesRule(r)) : null);
+  if (!rule && holiday?.kind === 'workday') {
+    rule = ctx.rules.find(r => r.scope_type === 'user' && r.scope_id === user.id && matchesAnyWorkdayRule(r))
+      || (user.group_id ? ctx.rules.find(r => r.scope_type === 'group' && r.scope_id === user.group_id && matchesAnyWorkdayRule(r)) : null);
+  }
 
   if (!rule) {
     return {
@@ -430,11 +526,13 @@ export function upsertScheduleOverrides(db, input) {
       updated_at = excluded.updated_at
   `);
   let count = 0;
-  for (const userId of validated.userIds) {
-    for (const date of validated.dates) {
-      stmt.run(randomUUID(), userId, date, validated.isRestDay ? 1 : 0, JSON.stringify(validated.segments), validated.note, now, now);
-      count++;
+  withTransaction(db, () => {
+    for (const userId of validated.userIds) {
+      for (const date of validated.dates) {
+        stmt.run(randomUUID(), userId, date, validated.isRestDay ? 1 : 0, JSON.stringify(validated.segments), validated.note, now, now);
+        count++;
+      }
     }
-  }
+  });
   return { count, dates: validated.dates };
 }

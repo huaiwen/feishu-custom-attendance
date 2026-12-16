@@ -1,0 +1,62 @@
+.weekly-planner { padding:12px 16px; }
+.week-controls, .exam-period, .week-actions { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
+.week-controls { flex-wrap:nowrap; justify-content:center; }
+.week-controls .ud-btn { padding:0; width:42px; min-height:42px; }
+.week-jump { position:relative; display:flex; justify-content:center; align-items:center; gap:6px; min-height:44px; min-width:0; padding:0 8px; font-size:16px; }
+.week-jump span { color:var(--ink-secondary); font-size:14px; font-variant-numeric:tabular-nums; }
+.week-jump select { appearance:none; background:none; text-align:center; font:inherit; font-weight:600; padding:0 20px 0 0; min-height:42px; border:0; cursor:pointer; color:var(--ink-primary); font-size:16px; }
+.week-jump svg { margin-left:-24px; margin-right:3px; pointer-events:none; }
+.week-jump:focus-within { outline:2px solid var(--lark-blue); border-radius:6px; }
+.exam-period { font-size:14px; color:var(--ink-secondary); min-height:42px; }
+.exam-period strong { color:var(--ink-primary); font-weight:500; }
+.week-link { display:inline-flex; align-items:center; min-height:42px; padding:0; border:0; background:none; color:var(--lark-blue); font-size:14px; }
+.week-grid { width:100%; table-layout:fixed; border-collapse:separate; border-spacing:3px; font-size:14px; text-align:center; }
+.week-grid :is(th,td) { padding:0; font-weight:500; }
+.week-grid tr > th:first-child { width:68px; }
+.week-grid thead th { padding:6px 0; }
+.week-grid th small { display:block; font-size:12px; font-variant-numeric:tabular-nums; font-weight:400; color:var(--ink-secondary); }
+.week-grid th.is-today, .week-grid th.is-today small { color:var(--lark-blue); font-weight:600; }
+.week-grid button { display:flex; justify-content:center; align-items:center; padding:7px 4px; color:#727d90; background:#f2f4f7; border:1px solid transparent; line-height:1.4; border-radius:6px; font-weight:500; font-size:14px; overflow-wrap:anywhere; min-height:62px; width:100%; }
+.week-grid button:disabled { opacity:1; }
+.week-grid button:hover:not(:disabled) { border-color:var(--lark-blue); color:var(--lark-blue); }
+.week-grid button.has-course { color:#154cae; background:#e4edff; font-weight:600; }
+.week-grid button.has-exam { color:#8c4200; background:#fff0d8; font-weight:600; }
+.week-hint, .week-save p, .week-error, .week-agenda p { margin:6px 0; font-size:13px; line-height:1.55; color:var(--ink-secondary); }
+.week-error { color:var(--red-ink); }
+.week-save { padding:6px 14px 10px; margin-top:10px; }
+.week-actions { padding:7px 0; font-size:14px; color:var(--ink-secondary); }
+.week-actions + .week-actions, .week-all { border-top:1px solid var(--border-subtle); }
+.week-actions strong { color:var(--ink-primary); }
+.week-actions > span { margin-right:auto; }
+.week-actions .ud-btn { min-height:42px; font-size:14px; }
+.week-agenda, .week-all { margin-top:7px; }
+.week-all summary { padding:12px 0 4px; cursor:pointer; font-size:14px; min-height:40px; }
+.week-agenda button, .week-all button { display:grid; gap:3px; text-align:left; width:100%; padding:10px 0; color:var(--ink-primary); background:none; border:none; border-top:1px solid var(--border-subtle); overflow-wrap:anywhere; font-size:14px; }
+.week-agenda span, .week-all span, .week-fields > span { color:var(--ink-secondary); font-size:13px; }
+.week-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 10px; }
+.week-fields > span { grid-column:1/-1; }
+.week-fields label, .week-form > label, .week-form > div:not(.week-fields) { display:grid; gap:6px; font-size:14px; grid-template-columns:minmax(0,1fr); }
+.week-form { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
+@media(max-width:820px) {
+  .weekly-planner { padding:8px 10px 10px; }
+  .week-grid { border-spacing:2px 3px; font-size:13px; }
+  .week-grid tr > th:first-child { width:43px; }
+  .week-grid th small { margin-top:1px; font-size:12px; }
+  .week-grid thead th { padding:2px 0; }
+  .week-grid button { min-height:46px; padding:4px 0; }
+  .week-jump { font-size:15px; padding:0; gap:4px; }
+  .week-jump span { font-size:13px; }
+  .week-controls { justify-content:space-between; gap:3px; }
+  .exam-period { padding:0 3px; }
+  .week-agenda, .week-all { padding:0 3px; }
+  .week-grid svg { flex-shrink:0; }
+}
+@media(max-width:355px) {
+  .week-jump { display:grid; grid-template-columns:auto auto; gap:0 4px; text-align:center; }
+  .week-jump span { grid-column:1/-1; }
+  .week-jump select { min-height:30px; }
+  .week-grid tr > th:first-child { width:36px; }
+  .week-grid th { font-size:12px; }
+  .week-grid th small { font-size:11px; }
+  .weekly-planner { padding:8px 6px; }
+}

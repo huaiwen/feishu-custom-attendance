@@ -1,11 +1,33 @@
+import { CorrectionArea } from '../components/CorrectionArea';
+import { SeatMapLink } from '../components/SeatMap';
+import { labelsFor } from '../terms';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, XCircle, Wrench, Radio, Wifi, AlertTriangle } from 'lucide-react';
 import { api, formatShanghaiDateTime, formatShanghaiTime } from '../api/client';
 import type { BootstrapData, UserProfile } from '../types';
-import { StatusTag } from '../components/StatusTag';
+import { StatusTag, nodeStatus } from '../components/StatusTag';
 import { Drawer } from '../components/Drawer';
 
+interface ManualNode {
+  correctionAreas?: Array<{ id: string; name: string }>;
+  segmentIndex: number;
+  start: string;
+  end: string;
+  scheduledTime: string;
+  status: string;
+  location: string;
+  kind: 'in' | 'out';
+  punchedAt: string | null;
+}
+function deliveryMessage(status: string) {
+  if (status === 'demo') return '（演示环境不发送飞书消息）';
+  if (status === 'sent') return '，已发送机器人通知';
+  return '，机器人通知未送达，请核对成员的飞书应用可用范围';
+}
+
 interface Props {
+  showSpots?: boolean;
+  onAppeal: () => void;
   boot: BootstrapData;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }
@@ -18,9 +40,10 @@ const SPOT_STATUS_MAP: Record<string, { label: string; tone: string }> = {
   voided: { label: '不在位·已作废', tone: 'red' },
 };
 
-export function CorrectionsPage({ boot, onToast }: Props) {
+export function CorrectionsPage({ boot, onToast, onAppeal, showSpots }: Props) {
+  const labels = labelsFor(boot);
   const isManager = boot.session.role !== 'user';
-  const [tab, setTab] = useState<'corrections' | 'spotChecks'>('corrections');
+  const [tab, setTab] = useState<'corrections' | 'spotChecks'>(showSpots ? 'spotChecks' : 'corrections');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending'>('all');
   const [items, setItems] = useState<any[]>([]);
   const [spotChecks, setSpotChecks] = useState<any[]>([]);
@@ -44,7 +67,38 @@ export function CorrectionsPage({ boot, onToast }: Props) {
   const [mStatus, setMStatus] = useState<'normal' | 'late' | 'early'>('normal');
   const [mNote, setMNote] = useState('');
 
+  const [options, setOptions] = useState<ManualNode[]>([]);
+  const [optionError, setOptionError] = useState('');
+  const [reading, setReading] = useState(false);
+  const [editTime, setEditTime] = useState(false);
+  const [newTime, setNewTime] = useState('');
+  const [version, setVersion] = useState(0);
+  const choice = options.find(n => n.segmentIndex === mSeg && n.kind === mKind);
+  const keepTime = Boolean(choice?.punchedAt && !editTime);
+  const futureTime = Boolean(!keepTime && newTime && Date.parse(`${mDate}T${newTime}:00+08:00`) > Date.now());
+  useEffect(() => {
+    let disposed = false;
+    setOptions([]); setOptionError('');
+    if (!manualOpen || !mUserId || !mDate) return;
+    setReading(true);
+    api<{ options: ManualNode[] }>(`/api/attendance/manual-correct?${new URLSearchParams({ userId: mUserId, date: mDate })}`)
+      .then(res => {
+        if (disposed) return;
+        setOptions(res.options);
+        const first = res.options.find(n => ['missing', 'late', 'early'].includes(n.status)) || res.options[0];
+        if (first) { setMSeg(first.segmentIndex); setMKind(first.kind); }
+      })
+      .catch(e => { if (!disposed) setOptionError(e.message); })
+      .finally(() => { if (!disposed) setReading(false); });
+    return () => { disposed = true; };
+  }, [manualOpen, mUserId, mDate, version]);
+  useEffect(() => {
+    setEditTime(false); setMStatus('normal'); setMNote('');
+    setNewTime(choice?.punchedAt ? formatShanghaiTime(choice.punchedAt) : choice?.scheduledTime || '');
+  }, [choice]);
+  const request = React.useRef(0);
   const load = async () => {
+    const serial = ++request.current;
     setLoading(true);
     try {
       const q = statusFilter === 'pending' ? '?status=pending' : '';
@@ -53,6 +107,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
         api<{ spotChecks: any[]; trustMap?: Record<string, any> }>('/api/spot-checks'),
         isManager ? api<{ users: UserProfile[] }>('/api/users') : Promise.resolve({ users: [] }),
       ]);
+      if (serial !== request.current) return;
       setItems(cRes.corrections);
       setSpotChecks(sRes.spotChecks || []);
       setTrustMap(sRes.trustMap || {});
@@ -62,7 +117,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
     } catch (e: any) {
       onToast(e.message || '加载补签记录失败', 'error');
     } finally {
-      setLoading(false);
+      if (serial === request.current) setLoading(false);
     }
   };
 
@@ -72,7 +127,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
     if (!spotTargetUserId) return onToast('请先选择成员', 'error');
     setTriggeringSpot(true);
     try {
-      await api('/api/spot-checks/trigger', { userId: spotTargetUserId, windowMin: 15 });
+      await api('/api/spot-checks/trigger', { userId: spotTargetUserId });
       onToast('已向该成员发送在位抽查通知', 'success');
       await load();
     } catch (e: any) {
@@ -83,7 +138,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
   };
 
   const handleReviewSpotCheck = async (id: string, action: 'excused' | 'voided') => {
-    if (action === 'voided' && !confirm('确定标记为「不在位」？该时段的累计工时与灵石将被作废。')) return;
+    if (action === 'voided' && !confirm(`确定标记为「不在位」？该时段的累计工时与${labels.reward}将被作废。`)) return;
     try {
       await api(`/api/spot-checks/${encodeURIComponent(id)}/review`, { action });
       onToast(action === 'voided' ? '已标记不在位并作废本段工时' : '已标记合理免扣', 'success');
@@ -97,12 +152,16 @@ export function CorrectionsPage({ boot, onToast }: Props) {
     if (!reviewing) return;
     setSubmitting(true);
     try {
-      await api(`/api/corrections/${encodeURIComponent(reviewing.id)}/review`, { decision, reviewNote });
-      onToast(decision === 'approved' ? '已通过补签申诉，记录已更新为正常' : '已驳回该补签申诉', 'success');
+      const result = await api(`/api/corrections/${encodeURIComponent(reviewing.id)}/review`, {
+        decision, reviewNote,
+        expected: { inTime: reviewing.inTime, outTime: reviewing.outTime, inStatus: reviewing.inStatus, outStatus: reviewing.outStatus },
+      });
+      onToast((decision === 'approved' ? '已通过补签申诉' : '已驳回补签申诉') + deliveryMessage(result.notification), ['sent','demo'].includes(result.notification) ? 'success' : 'error');
       setReviewing(null);
       setReviewNote('');
       await load();
     } catch (e: any) {
+      if (e.status === 409) { setReviewing(null); await load(); }
       onToast(e.message, 'error');
     } finally {
       setSubmitting(false);
@@ -111,16 +170,24 @@ export function CorrectionsPage({ boot, onToast }: Props) {
 
   const handleManualFix = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!choice || submitting || futureTime || reading) return;
+    const userName = users.find(u => u.id === mUserId)?.name;
+    const proposed = keepTime ? formatShanghaiTime(choice.punchedAt) : newTime;
+    if (!confirm(`${userName} · ${mDate} ${mKind === 'in' ? '签到' : '签退'}\n${nodeStatus(choice.status,mKind)} ${formatShanghaiTime(choice.punchedAt)} → ${nodeStatus(mStatus,mKind)} ${proposed}\n确认修正并通知本人？`)) return;
     setSubmitting(true);
     try {
-      await api('/api/attendance/manual-correct', {
-        userId: mUserId, date: mDate, segmentIndex: Number(mSeg), kind: mKind, status: mStatus, note: mNote,
+      const result = await api('/api/attendance/manual-correct', {
+        userId: mUserId, date: mDate, segmentIndex: mSeg, kind: mKind, status: mStatus, note: mNote,
+        correctionArea: new FormData(e.currentTarget as HTMLFormElement).get('correctionArea') || undefined,
+        time: keepTime ? undefined : newTime, expected: choice,
       });
-      onToast('已人工修正该签到签退节点并记录审计日志', 'success');
+      onToast('打卡记录已修正' + deliveryMessage(result.notification), ['sent','demo'].includes(result.notification) ? 'success' : 'error');
       setManualOpen(false);
       setMNote('');
+      await load();
     } catch (e: any) {
       onToast(e.message, 'error');
+      if (e.status === 409 && e.message.includes('刷新')) setVersion(v => v + 1);
     } finally {
       setSubmitting(false);
     }
@@ -149,11 +216,11 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               >
                 {users.map(u => <option key={u.id} value={u.id}>{u.name}{u.researchGroup ? ` · ${u.researchGroup}` : ''}</option>)}
               </select>
-              <button type="button" className="ud-btn sm primary" disabled={triggeringSpot || !spotTargetUserId} onClick={handleTriggerSpotCheck}>
+              <button type="button" className="ud-btn sm primary" disabled={boot.session.previewing || triggeringSpot || !spotTargetUserId} onClick={handleTriggerSpotCheck}>
                 <Radio size={13} />{triggeringSpot ? '发送中…' : '立即发起在位抽查'}
               </button>
               <span style={{ fontSize: 12, color: 'var(--ink-secondary)', marginLeft: 'auto' }}>
-                自动抽查按信用自适应（高信用 0.35× 低打扰 · 异常样本 1.8× 重点核验）
+                校内日班按排班概率抽查，仅限白天已签到、未签退的时段。常规班按信用调整概率。
               </span>
             </div>
           )}
@@ -163,7 +230,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               <thead>
                 <tr>
                   <th>成员</th>
-                  <th>日期 / 基地工位</th>
+                  <th>日期 / 核验区域</th>
                   <th>抽查时间 / 方式</th>
                   <th>状态</th>
                   <th>定位与网络环境</th>
@@ -196,7 +263,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                       <td>
                         <div className="tabular" style={{ fontWeight: 500 }}>{sc.date} · 第 {sc.segmentIndex + 1} 段</div>
                         <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                          {sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''}
+                          {sc.locationName}{sc.workstationLabel && <SeatMapLink boot={boot} locationId={sc.locationId} focusUserId={sc.userId} initialDate={sc.date}>{sc.workstationLabel}</SeatMapLink>}
                         </div>
                       </td>
                       <td className="tabular" style={{ fontSize: 12 }}>
@@ -209,7 +276,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                         <span className={`ud-tag ${st.tone}`}>{st.label}</span>
                         {sc.bonusEggs > 0 && (
                           <div style={{ marginTop: 3, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            <span className="ud-tag purple">+{sc.bonusEggs} 灵石</span>
+                            <span className="ud-tag purple">+{sc.bonusEggs} {labels.reward}</span>
                           </div>
                         )}
                         {sc.respondedAt && (
@@ -220,7 +287,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                       </td>
                       <td style={{ fontSize: 12 }}>
                         {sc.distance !== null && sc.distance !== undefined ? (
-                          <div>距基地 {sc.distance}m</div>
+                          <div>距{labels.site} {sc.distance}m</div>
                         ) : <span style={{ color: 'var(--ink-tertiary)' }}>未响应</span>}
                         {sc.clientSubnet && (
                           <div className="tabular" style={{ fontSize: 11, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
@@ -281,9 +348,9 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                   </div>
                   <div className="mobile-row-meta tabular">
                     <span>{sc.date} · {formatShanghaiTime(sc.triggeredAt).slice(0, 5)}–{formatShanghaiTime(sc.expiresAt).slice(0, 5)}</span>
-                    <span>{sc.locationName}{sc.workstationLabel ? ` · ${sc.workstationLabel}` : ''}</span>
-                    {sc.distance !== null && sc.distance !== undefined && <span>距基地 {sc.distance}m</span>}
-                    {sc.bonusEggs > 0 && <span className="ud-tag purple">+{sc.bonusEggs} 灵石</span>}
+                    <span>{sc.locationName}{sc.workstationLabel && <SeatMapLink boot={boot} locationId={sc.locationId} focusUserId={sc.userId} initialDate={sc.date}>{sc.workstationLabel}</SeatMapLink>}</span>
+                    {sc.distance !== null && sc.distance !== undefined && <span>距{labels.site} {sc.distance}m</span>}
+                    {sc.bonusEggs > 0 && <span className="ud-tag purple">+{sc.bonusEggs} {labels.reward}</span>}
                   </div>
                   {sc.networkAnomaly && (
                     <div>
@@ -319,7 +386,8 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               仅看待审核
             </button>
           </div>
-          {isManager && (
+          {!isManager && <button className="ud-btn primary sm" onClick={onAppeal}>去申请补签</button>}
+          {isManager && !boot.session.previewing && (
             <button className="ud-btn sm" style={{ marginLeft: 'auto' }} onClick={() => setManualOpen(true)}>
               <Wrench size={13} />管理员人工补签 / 修正
             </button>
@@ -332,7 +400,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               <tr>
                 <th>成员</th>
                 <th>日期 / 节点</th>
-                <th>应签到基地与工位</th>
+                <th>应签到{labels.site}与工位</th>
                 <th>原状态 / 申诉原因</th>
                 <th>状态</th>
                 <th>操作</th>
@@ -342,7 +410,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
               {loading ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-secondary)' }}>加载中…</td></tr>
               ) : items.length === 0 ? (
-                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补签或异常申诉记录。成员可在「今日签到」或「签到报告」中针对未签到/晚到节点直接发起。</td></tr>
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ink-secondary)' }}>暂无补签或异常申诉记录。成员可在「今日签到」或「签到报告」中针对缺卡、晚到或早退节点直接发起。</td></tr>
               ) : items.map(item => (
                 <tr key={item.id}>
                   <td>
@@ -357,17 +425,17 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                   </td>
                   <td>
                     <div style={{ fontSize: 12, fontWeight: 500 }}>{item.locationName || '—'}</div>
-                    {item.workstationLabel && <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.workstationLabel}</div>}
+                    {item.workstationLabel && <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}><SeatMapLink boot={boot} locationId={item.locationId} focusUserId={item.userId} initialDate={item.date}>{item.workstationLabel}</SeatMapLink></div>}
                   </td>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                      <StatusTag status={item.originalStatus} />
+                      <StatusTag kind={item.kind} status={item.originalStatus} />
                       <span className="ud-tag gray">{item.reasonLabel}</span>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--ink-secondary)', maxWidth: 260 }}>{item.reasonDetail}</div>
                   </td>
                   <td>
-                    <StatusTag status={item.status} />
+                    <StatusTag status={item.status} text={item.status === 'pending' ? '待审核' : undefined} />
                     {item.usedCoupon && (
                       <div style={{ marginTop: 3 }}>
                         <span className="ud-tag purple">忘签补救卡自核</span>
@@ -380,7 +448,7 @@ export function CorrectionsPage({ boot, onToast }: Props) {
                     )}
                   </td>
                   <td>
-                    {item.status === 'pending' && item.canReview ? (
+                    {item.status === 'pending' && item.canReview && !boot.session.previewing ? (
                       <button className="ud-btn sm primary" onClick={() => { setReviewing(item); setReviewNote(''); }}>
                         审核
                       </button>
@@ -399,27 +467,27 @@ export function CorrectionsPage({ boot, onToast }: Props) {
           {loading ? (
             <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)' }}>加载中…</div>
           ) : items.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)', fontSize: 13 }}>暂无补签或异常申诉记录</div>
+            <div style={{ textAlign: 'center', padding: 28, color: 'var(--ink-secondary)', fontSize: 13 }}>暂无补签或异常申诉记录{!isManager && <p>点“去申请补签”，在异常明细中选择要补的签到或签退。</p>}</div>
           ) : items.map(item => (
             <div key={item.id} className="mobile-row-card">
               <div className="mobile-row-head">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <strong style={{ fontSize: 14 }}>{item.userName}</strong>
-                  <StatusTag status={item.originalStatus} />
+                  <StatusTag kind={item.kind} status={item.originalStatus} />
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   {item.usedCoupon && <span className="ud-tag purple">补救卡</span>}
-                  <StatusTag status={item.status} />
+                  <StatusTag status={item.status} text={item.status === 'pending' ? '待审核' : undefined} />
                 </div>
               </div>
               <div className="mobile-row-meta tabular">
                 <span>{item.date} · {item.kind === 'in' ? '签到' : '签退'}（{item.requestedTime}）</span>
-                <span>{item.locationName || '—'}{item.workstationLabel ? ` · ${item.workstationLabel}` : ''}</span>
+                <span>{item.locationName || '—'}{item.workstationLabel && <SeatMapLink boot={boot} locationId={item.locationId} focusUserId={item.userId} initialDate={item.date}>{item.workstationLabel}</SeatMapLink>}</span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
                 <strong>{item.reasonLabel}：</strong>{item.reasonDetail}
               </div>
-              {item.status === 'pending' && item.canReview ? (
+              {item.status === 'pending' && item.canReview && !boot.session.previewing ? (
                 <div className="mobile-row-foot">
                   <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>待审核</span>
                   <button className="ud-btn sm primary" onClick={() => { setReviewing(item); setReviewNote(''); }}>
@@ -455,8 +523,10 @@ export function CorrectionsPage({ boot, onToast }: Props) {
         {reviewing && (
           <div style={{ display: 'grid', gap: 12 }}>
             <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-sidebar)', fontSize: 13, lineHeight: 1.8 }}>
-              <div><strong>地点与工位：</strong>{reviewing.locationName}{reviewing.workstationLabel ? `（${reviewing.workstationLabel}）` : ''}</div>
-              <div><strong>原节点状态：</strong><StatusTag status={reviewing.originalStatus} /></div>
+              <div><strong>第 {reviewing.segmentIndex + 1} 段 · {reviewing.kind === 'in' ? '补签到' : '补签退'}</strong></div>
+              <div>当前签到 {reviewing.inTime ? formatShanghaiTime(reviewing.inTime) : '无记录'}　签退 {reviewing.outTime ? formatShanghaiTime(reviewing.outTime) : '无记录'}</div>
+              <div><strong>{labels.site}与工位：</strong>{reviewing.locationName}{reviewing.workstationLabel && <SeatMapLink boot={boot} locationId={reviewing.locationId} focusUserId={reviewing.userId} initialDate={reviewing.date}>{reviewing.workstationLabel}</SeatMapLink>}</div>
+              <div><strong>原节点状态：</strong><StatusTag kind={reviewing.kind} status={reviewing.originalStatus} /></div>
               <div><strong>申诉原因：</strong>{reviewing.reasonLabel}</div>
               <div><strong>详细说明：</strong>{reviewing.reasonDetail}</div>
               <div><strong>申请补签时间：</strong>{reviewing.requestedTime}</div>
@@ -473,53 +543,56 @@ export function CorrectionsPage({ boot, onToast }: Props) {
       <Drawer
         open={manualOpen}
         title="管理员直接补签 / 修正"
-        subtitle="无需等待成员申诉，直接修正任意排班节点的签到签退状态并留痕审计"
+        subtitle="默认保留已有打卡时间。修正会记录操作日志并通知成员。"
         onClose={() => setManualOpen(false)}
         footer={
           <>
             <button type="button" className="ud-btn" onClick={() => setManualOpen(false)}>取消</button>
-            <button type="submit" form="manual-fix-form" className="ud-btn primary" disabled={submitting}>确认修正</button>
+            <button type="submit" form="manual-fix-form" className="ud-btn primary" disabled={submitting || reading || !choice || futureTime || !mNote.trim() || (!keepTime && !newTime)}>确认修正</button>
           </>
         }
       >
         <form id="manual-fix-form" onSubmit={handleManualFix}>
+          <CorrectionArea key={`${mUserId}:${mDate}:${choice?.segmentIndex ?? ''}`} areas={choice?.correctionAreas} />
           <div className="ud-field">
             <label className="ud-field-label">成员 *</label>
-            <select className="ud-select" value={mUserId} onChange={e => setMUserId(e.target.value)} required>
+            <select className="ud-select" aria-label="修正成员" value={mUserId} onChange={e => { setOptions([]); setMUserId(e.target.value); }} required>
               {users.map(u => <option key={u.id} value={u.id}>{u.name} {u.employeeNo ? `(${u.employeeNo})` : ''}</option>)}
             </select>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div className="ud-field">
-              <label className="ud-field-label">日期 *</label>
-              <input type="date" className="ud-input" value={mDate} onChange={e => setMDate(e.target.value)} required />
-            </div>
-            <div className="ud-field">
-              <label className="ud-field-label">时段序号</label>
-              <select className="ud-select" value={mSeg} onChange={e => setMSeg(Number(e.target.value))}>
-                <option value={0}>第 1 时段（上午）</option>
-                <option value={1}>第 2 时段（下午）</option>
-                <option value={2}>第 3 时段</option>
-              </select>
-            </div>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div className="ud-field">
-              <label className="ud-field-label">节点类型</label>
-              <select className="ud-select" value={mKind} onChange={e => setMKind(e.target.value as any)}>
-                <option value="in">签到</option>
-                <option value="out">签退</option>
-              </select>
-            </div>
-            <div className="ud-field">
-              <label className="ud-field-label">修正为状态</label>
-              <select className="ud-select" value={mStatus} onChange={e => setMStatus(e.target.value as any)}>
-                <option value="normal">正常</option>
-                <option value="late">晚到</option>
-                <option value="early">提前签退</option>
-              </select>
-            </div>
-          </div>
+          <label className="ud-field">日期
+            <input type="date" className="ud-input" max={boot.today} value={mDate} onChange={e => { setOptions([]); setMDate(e.target.value); }} required />
+          </label>
+          {reading ? <p>正在核对排班…</p> : !options.length ? (
+            <div className="ud-banner">{optionError || '当天没有可修正的排班节点，请选择其他日期。'}</div>
+          ) : (
+            <>
+              <label className="ud-field">排班与节点
+                <select className="ud-select" aria-label="排班与节点" value={`${mSeg}:${mKind}`} onChange={e => {
+                  const n = options.find(o => `${o.segmentIndex}:${o.kind}` === e.target.value);
+                  if (n) { setMSeg(n.segmentIndex); setMKind(n.kind); }
+                }}>
+                  {options.map(n => <option key={`${n.segmentIndex}:${n.kind}`} value={`${n.segmentIndex}:${n.kind}`}>
+                    第 {n.segmentIndex + 1} 段 {n.start}–{n.end} · {n.kind === 'in' ? '签到' : '签退'} · {nodeStatus(n.status,n.kind)}
+                  </option>)}
+                </select>
+              </label>
+              {choice && <div className="ud-banner">
+                <div>{choice.location}<br />原记录　{nodeStatus(choice.status,mKind)} · {choice.punchedAt ? formatShanghaiTime(choice.punchedAt) : '无打卡时间'}</div>
+              </div>}
+              <label className="ud-field">修正为
+                <select className="ud-select" aria-label="修正状态" value={mStatus} onChange={e => setMStatus(e.target.value as typeof mStatus)}>
+                  <option value="normal">正常</option>
+                  {mKind === 'in' ? <option value="late">晚到</option> : <option value="early">提前签退</option>}
+                </select>
+              </label>
+              {choice?.punchedAt && <label><input type="checkbox" checked={editTime} onChange={e => setEditTime(e.target.checked)} /> 同时修改打卡时间</label>}
+              {!keepTime && <label className="ud-field">实际打卡时间（北京时间）
+                <input className="ud-input" type="time" required value={newTime} onChange={e => setNewTime(e.target.value)} />
+              </label>}
+              {futureTime && <div className="ud-banner danger" role="alert">不能补录未来时间，请核对实际打卡时间。</div>}
+            </>
+          )}
           <div className="ud-field">
             <label className="ud-field-label">修正原因说明 *</label>
             <textarea className="ud-textarea" value={mNote} onChange={e => setMNote(e.target.value)} required placeholder="例如：现场开会确认在岗，人工补录正常" />

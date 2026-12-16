@@ -12,6 +12,7 @@ const STATUS_MAP: Record<string, { label: string; tone: string }> = {
   exempt: { label: '免签', tone: 'purple' },
   approved: { label: '已通过', tone: 'green' },
   rejected: { label: '已驳回', tone: 'red' },
+  canceled: { label: '已撤回', tone: 'gray' },
   APPROVED: { label: '已通过', tone: 'green' },
   PENDING: { label: '审批中', tone: 'blue' },
   REJECTED: { label: '已拒绝', tone: 'red' },
@@ -20,7 +21,13 @@ const STATUS_MAP: Record<string, { label: string; tone: string }> = {
   DELETED: { label: '已停用', tone: 'gray' },
 };
 
-export function StatusTag({ status, text }: { status: string; text?: string }) {
+export function nodeStatus(status: string, kind?: string) {
+  if (kind === 'out' && status === 'missing') return '未签退';
+  if (kind === 'out' && status === 'pending') return '待签退';
+  return STATUS_MAP[status]?.label || status;
+}
+
+export function StatusTag({ status, text, kind }: { status: string; text?: string; kind?: string }) {
   const info = STATUS_MAP[status] || { label: status, tone: 'gray' };
-  return <span className={`ud-tag ${info.tone}`}>{text || info.label}</span>;
+  return <span className={`ud-tag ${info.tone}`}>{text || nodeStatus(status, kind)}</span>;
 }

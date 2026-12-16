@@ -11,7 +11,7 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
     if (!openId) return null;
     const isBootstrapAdmin = config.adminOpenIds.includes(openId);
     if (user && (!user.active || user.feishu_status !== 'active')) {
-      if (!isBootstrapAdmin) return null;
+      if (!isBootstrapAdmin || user.feishu_status === 'resigned' || user.feishu_status === 'exited') return null;
     }
     if (!user && !isBootstrapAdmin) return null;
   }
@@ -22,12 +22,14 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
   const managedGroupIds = managedRows.map(r => r.group_id);
   const isBootstrapAdmin = Boolean(openId && config.adminOpenIds.includes(openId));
   let actualRole = 'user';
-  if (isDemo || isBootstrapAdmin || user?.role === 'org_admin') {
+  // 教师与组织管理员融合：teacher 身份直接归入组织管理员角色，不再以分组名正则隐式提权
+  if ((isDemo && !openId) || isBootstrapAdmin || user?.role === 'org_admin' || user?.member_type === 'teacher') {
     actualRole = 'org_admin';
-  } else if (managedGroupIds.length > 0 || user?.role === 'group_admin') {
+  } else if (managedGroupIds.length > 0) {
     actualRole = 'group_admin';
   }
-  const managedLocRows = user && (actualRole === 'group_admin' || actualRole === 'org_admin')
+  // 地点管理员以 location_admins 表为准，允许普通成员作为纯地点管理员独立存在
+  const managedLocRows = user
     ? db.prepare(`
         SELECT la.location_id
         FROM location_admins la
@@ -36,6 +38,7 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
       `).all(user.id)
     : [];
   const managedLocationIds = managedLocRows.map(r => r.location_id);
+  const isTeacher = actualRole === 'org_admin';
 
   const base = {
     openId: openId || user?.open_id || 'demo',
@@ -44,6 +47,7 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
     avatarUrl: user?.avatar_url || '',
     role: actualRole,
     actualRole,
+    isTeacher,
     managedGroupIds,
     managedLocationIds,
     groupId: user?.group_id || null,
@@ -54,23 +58,30 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
   if (previewRole) {
     assert(actualRole === 'org_admin', '角色预览仅供组织管理员查看', 403);
     if (previewRole === 'user') {
-      return { ...base, role: 'user', managedGroupIds: [], managedLocationIds: [], previewing: true };
+      return { ...base, role: 'user', isTeacher: false, managedGroupIds: [], managedLocationIds: [], previewing: true };
     }
     if (previewRole.startsWith('group:')) {
       const gid = previewRole.slice(6);
-      const exists = db.prepare('SELECT id FROM attendance_groups WHERE id = ?').get(gid);
+      const exists = db.prepare('SELECT id, name FROM attendance_groups WHERE id = ?').get(gid);
       assert(Boolean(exists), '请选择有效的预览分组', 400);
-      return { ...base, role: 'group_admin', managedGroupIds: [gid], managedLocationIds: [], previewing: true };
+      return {
+        ...base,
+        role: 'group_admin',
+        isTeacher: false,
+        managedGroupIds: [gid],
+        managedLocationIds: [],
+        previewing: true,
+      };
     }
     if (previewRole.startsWith('loc:')) {
       const lid = previewRole.slice(4);
       const exists = db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(lid);
-      assert(Boolean(exists), '请选择有效的预览基地', 400);
-      const firstGroup = db.prepare('SELECT id FROM attendance_groups ORDER BY created_at ASC LIMIT 1').get();
+      assert(Boolean(exists), '请选择有效的预览地点', 400);
       return {
         ...base,
-        role: 'group_admin',
-        managedGroupIds: firstGroup ? [firstGroup.id] : [],
+        role: 'user',
+        isTeacher: false,
+        managedGroupIds: [],
         managedLocationIds: [lid],
         previewing: true,
       };
@@ -83,6 +94,10 @@ export function resolveSession(db, openId, config, { previewRole = '' } = {}) {
 
 export function isOrgAdmin(session) {
   return session?.role === 'org_admin';
+}
+
+export function isTeacherApprover(session) {
+  return Boolean(session && (session.role === 'org_admin' || session.isTeacher));
 }
 
 export function isManager(session) {
@@ -128,7 +143,7 @@ export function requireManager(session) {
 
 export function requireLocationAdmin(session) {
   requireAuth(session);
-  assert(isLocationAdmin(session), '此操作需要基地管理员或组织管理员权限', 403);
+  assert(isLocationAdmin(session), '此操作需要相应的地点管理权限', 403);
 }
 
 export function requireManagesGroup(db, session, groupId) {
@@ -141,6 +156,6 @@ export function requireManagesGroup(db, session, groupId) {
 export function requireManagesLocation(db, session, locationId) {
   requireLocationAdmin(session);
   const loc = db.prepare('SELECT id FROM locations WHERE id = ? AND archived = 0').get(locationId);
-  assert(Boolean(loc), '请选择有效的工作基地', 400);
-  assert(managesLocation(session, locationId), '只能管理自己负责的工作基地', 403);
+  assert(Boolean(loc), '请选择有效的工作地点', 400);
+  assert(managesLocation(session, locationId), '只能管理自己负责的工作地点', 403);
 }

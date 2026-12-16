@@ -1,0 +1,22 @@
+.location-reward-button {
+  display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap;
+  font: inherit; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
+  min-height: 36px; padding: 5px 9px; border-radius: 7px; cursor: pointer;
+  background: var(--purple-bg); color: var(--purple-ink); border: 1px solid transparent;
+}
+.location-reward-button:hover, .location-reward-button:focus-visible { border-color: currentColor; }
+.location-rewards { margin: 0 0 18px; display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.location-rewards h3 { font-size: 16px; font-weight: 600; margin: 0; }
+.location-rewards p, .zone-rate { font-size: 13px; line-height: 1.6; color: var(--ink-secondary); margin: 0; }
+.zone-rate { display: block; }
+.reward-inputs { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(130px,100%),1fr)); }
+.reward-inputs label { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; font-size: 13px; font-weight: 500; }
+.reward-inputs input { min-width: 0; }
+.reward-sample {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; justify-content: space-between;
+  background: var(--bg-sidebar); padding: 12px 14px; border-radius: 8px; font-size: 13px;
+}
+.reward-sample span { color: var(--purple-ink); font-weight: 600; font-size: 17px; }
+.reward-pending, .location-rewards .reward-pending { font-size: 13px; color: var(--lark-blue); align-self:center; }
+.site-rate-list { display: grid; gap: 5px; color: var(--ink-secondary); font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 820px) { .location-reward-button { min-height: 42px; } }

@@ -1,3 +1,4 @@
+import { labelsFor } from '../terms';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Sparkles, X } from 'lucide-react';
 import type { BootstrapData } from '../types';
@@ -38,23 +39,23 @@ export function getTourStorageKey(boot: BootstrapData): string {
 const ROLE_TITLES: Record<TourRoleTier, string> = {
   user: '成员快速上手',
   group_admin: '分组负责人上手指南',
-  location_admin: '组长 · 基地管理员指南',
+  location_admin: '工位管理员指南',
   org_admin: '组织管理员配置指南',
 };
 
-function getStepsForRole(tier: TourRoleTier): TourStep[] {
+function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor>): TourStep[] {
   if (tier === 'user') {
     return [
       {
-        title: '1. 一键定位，签到领灵石',
-        body: '到达工位后点这里的大圆按钮即可完成签到与签退；下方 4 个小卡片可以切换查看当日各时段节点，不同基地满 8 小时获得的灵石上限不同。',
+        title: `1. 一键定位，签到领${labels.reward}`,
+        body: `在允许范围内点圆形按钮签到或签退。下方可以切换时段，查看当天的地点与工位安排。`,
         view: 'checkin',
         desktopSelector: '[data-tour="punch-hero"]',
         mobileSelector: '[data-tour="punch-hero"]',
       },
       {
-        title: '2. 实时看灵石进度，下月初提现',
-        body: '当日在工位超过 2 小时开始按比例攒灵石，满 8 小时拿满上限；下个月 1 号起可在此一键申请提现。偶遇「签到彩蛋 · 你没溜吧？」确认在位还能顺手 +1 灵石。',
+        title: `2. 实时看${labels.reward}进度，下月初领取`,
+        body: `每日累计超过 2 小时开始按比例计发${labels.reward}。每段按签到${labels.site}的标准折算，下月 1 日起可申请领取。随机抽查通过另加 1 ${labels.reward}。`,
         view: 'checkin',
         desktopSelector: '[data-tour="spirit-ledger"]',
         mobileSelector: '[data-tour="spirit-ledger"]',
@@ -75,7 +76,7 @@ function getStepsForRole(tier: TourRoleTier): TourStep[] {
       },
       {
         title: '5. 月度日历与低打扰提醒',
-        body: '点进「记录 / 报告」可按月历查看每天签到状态与灵石明细，也可在「设置」里自定义低打扰或提前提醒，平时尽量不打扰你干活。',
+        body: `点进「报告」可按月历查看每天签到状态与${labels.reward}明细，也可在「设置」里自定义低打扰或提前提醒，平时尽量不打扰你干活。`,
         view: 'checkin',
         desktopSelector: '[data-tour="nav-reports"]',
         mobileSelector: '[data-tour="mob-reports"]',
@@ -93,22 +94,22 @@ function getStepsForRole(tier: TourRoleTier): TourStep[] {
         mobileSelector: '[data-tour="mob-dashboard"]',
       },
       {
-        title: '2. 你的个人签到与灵石',
-        body: '日常本人签到同样在「今日签到」完成：点击大圆按钮定位签到/签退，下方卡片实时展示本月灵石与连签补救卡进度。',
+        title: `2. 你的个人签到与${labels.reward}`,
+        body: `日常本人签到同样在「今日签到」完成：点击大圆按钮定位签到/签退，下方卡片实时展示本月${labels.reward}与连签补救卡进度。`,
         view: 'checkin',
         desktopSelector: '[data-tour="punch-hero"]',
         mobileSelector: '[data-tour="punch-hero"]',
       },
       {
         title: '3. 成员与工位（仅管本组）',
-        body: '在「成员与工位」里可查看并维护本组成员信息、绑定工位，避免误改其他小组的数据。',
+        body: '打开「工位图」查看本组成员的座位和签到情况。在成员档案中点「按图选座」，保存后生效。',
         view: 'dashboard',
         desktopSelector: '[data-tour="nav-users"]',
         mobileSelector: '[data-tour="mob-more"]',
       },
       {
         title: '4. 签到报告：支持搜人、查月历与发放',
-        body: '在「报告」顶部可直接按姓名、工号或工位搜索组员，点姓名直达个人月历；切到「上月」可核对灵石并一键标记已发放。',
+        body: `在「报告」顶部可直接按姓名、工号或工位搜索组员，点姓名直达个人月历；切到「上月」可核对${labels.reward}并一键标记已发放。`,
         view: 'reports',
         desktopSelector: '[data-tour="report-search"]',
         mobileSelector: '[data-tour="report-search"]',
@@ -126,29 +127,29 @@ function getStepsForRole(tier: TourRoleTier): TourStep[] {
   if (tier === 'location_admin') {
     return [
       {
-        title: '1. 基地管理员专属：基地与工位排布',
-        body: '除了分组负责人权限，你还可进入「基地与工位」维护受托基地的围栏、信任校园网网段、绘制房间工位排布图，并为该基地绑定成员工位。',
+        title: `1. ${labels.site}管理员专属：${labels.site}与工位排布`,
+        body: `除了分组负责人权限，你还可进入「${labels.site}与工位」维护受托${labels.site}的围栏、信任校园网网段、绘制房间工位排布图，并为该${labels.site}绑定成员工位。`,
         view: 'locations',
         desktopSelector: '[data-tour="nav-locations"]',
         mobileSelector: '[data-tour="mob-more"]',
       },
       {
-        title: '2. 房间工位看板（只读实时巡检）',
-        body: '在「工位看板」按房间排布图直观查看每个工位谁在位、谁上课、哪些共享工位有空或冲突。',
+        title: '2. 房间工位图（只读实时巡检）',
+        body: '在「工位图」查看每个座位的姓名与签到情况。点工位看打卡时间，多人共享时逐人显示。',
         view: 'workstations',
         desktopSelector: '[data-tour="nav-workstations"]',
         mobileSelector: '[data-tour="mob-workstations"]',
       },
       {
         title: '3. 实时看板与个人签到',
-        body: '「看板」聚焦本组今日出勤与待办；「签到」用于你本人日常定位签到领灵石。',
+        body: `「看板」聚焦本组今日出勤与待办；「签到」用于你本人日常定位签到领${labels.reward}。`,
         view: 'checkin',
         desktopSelector: '[data-tour="punch-hero"]',
         mobileSelector: '[data-tour="punch-hero"]',
       },
       {
-        title: '4. 签到报告：搜人、查灵石与提现标记',
-        body: '在「报告」里可直接搜索成员姓名/工号，点击姓名直达月度日历，并按月核对灵石与网络异常记录。',
+        title: `4. 签到报告：搜人、查${labels.reward}与领取标记`,
+        body: `在「报告」里可直接搜索成员姓名/工号，点击姓名直达月度日历，并按月核对${labels.reward}与网络异常记录。`,
         view: 'reports',
         desktopSelector: '[data-tour="report-search"]',
         mobileSelector: '[data-tour="report-search"]',
@@ -159,8 +160,8 @@ function getStepsForRole(tier: TourRoleTier): TourStep[] {
   // org_admin
   return [
     {
-      title: '1. 基地与工位：按基地设灵石上限与排布图',
-      body: '在「基地与工位」为每个打卡基地设置坐标围栏、满 8h 灵石上限（如内大 50、纪委 100）、一键添加观测到的信任网段、绘制房间工位图，并委派基地管理员。',
+      title: `1. ${labels.site}与工位：按${labels.site}设${labels.reward}上限与排布图`,
+      body: `在「${labels.site}与工位」为校园、宿舍等地点设置围栏。点击各${labels.site}的奖励金额，分别调整满额时长和每日上限。需要固定工位时，再配置工位图。`,
       view: 'locations',
       desktopSelector: '[data-tour="nav-locations"]',
       mobileSelector: '[data-tour="mob-more"]',
@@ -173,15 +174,15 @@ function getStepsForRole(tier: TourRoleTier): TourStep[] {
       mobileSelector: '[data-tour="mob-more"]',
     },
     {
-      title: '3. 实时看板 & 房间工位看板',
-      body: '「实时看板」一眼看清今日在位率与异常待办；「工位看板」按房间排布图实时着色展示各基地工位状态。',
+      title: '3. 实时看板 & 房间工位图',
+      body: `在「工位图」选择${labels.site}，查看每个人的座位和签到状态。可按姓名或工位号查找，点座位看各时段的打卡记录。`,
       view: 'dashboard',
       desktopSelector: '[data-tour="nav-dashboard"]',
       mobileSelector: '[data-tour="mob-dashboard"]',
     },
     {
-      title: '4. 签到报告：搜人、核灵石、标发放',
-      body: '在「签到报告」顶部输入姓名/工号/课题组即可秒搜成员，点姓名看月历；切「上月」可统一核对灵石与网络异常、导出 CSV 或一键标记发放。',
+      title: `4. 签到报告：搜人、核${labels.reward}、标发放`,
+      body: `在「签到报告」顶部输入姓名/工号/课题组即可秒搜成员，点姓名看月历；切「上月」可统一核对${labels.reward}与网络异常、导出 CSV 或一键标记发放。`,
       view: 'reports',
       desktopSelector: '[data-tour="report-search"]',
       mobileSelector: '[data-tour="report-search"]',
@@ -198,7 +199,7 @@ function getStepsForRole(tier: TourRoleTier): TourStep[] {
 
 export function OnboardingTour({ boot, activeView, open, onClose, onNavigate }: Props) {
   const tier = useMemo(() => resolveTourRoleTier(boot), [boot]);
-  const steps = useMemo(() => getStepsForRole(tier), [tier]);
+  const steps = useMemo(() => getStepsForRole(tier, labelsFor(boot)), [tier, boot]);
   const [idx, setIdx] = useState(0);
   const [rect, setRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
   const [viewport, setViewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
@@ -217,6 +218,7 @@ export function OnboardingTour({ boot, activeView, open, onClose, onNavigate }: 
     }
   }, [open, step, activeView, onNavigate]);
 
+  const scrolledStepRef = React.useRef('');
   const measure = useCallback(() => {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -241,9 +243,11 @@ export function OnboardingTour({ boot, activeView, open, onClose, onNavigate }: 
       setRect(null);
       return;
     }
-    // Scroll target into comfortable view if partially offscreen (skip fixed nav bars)
+    // 仅在切换步骤时滚动一次目标入视口，避免全局 scroll 监听与平滑滚动死循环抖动
+    const stepSig = `${idx}:${sel}`;
     const isFixed = getComputedStyle(el).position === 'fixed' || Boolean(el.closest('.lark-mobile-nav, .lark-sidebar'));
-    if (!isFixed && (r.top < 64 || r.bottom > h - 80)) {
+    if (!isFixed && scrolledStepRef.current !== stepSig && (r.top < 64 || r.bottom > h - 80)) {
+      scrolledStepRef.current = stepSig;
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     const pad = 6;
@@ -253,40 +257,49 @@ export function OnboardingTour({ boot, activeView, open, onClose, onNavigate }: 
       width: Math.min(w - 8, r.width + pad * 2),
       height: Math.min(h - 8, r.height + pad * 2),
     });
-  }, [open, step]);
+  }, [open, step, idx]);
 
-  useEffect(() => {
-    if (!open) return;
-    const t1 = setTimeout(measure, 120);
-    const t2 = setTimeout(measure, 360);
-    window.addEventListener('resize', measure);
-    window.addEventListener('scroll', measure, true);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      window.removeEventListener('resize', measure);
-      window.removeEventListener('scroll', measure, true);
-    };
-  }, [open, idx, activeView, measure]);
-
-  if (!open || !step) return null;
-
-  const finish = () => {
+  const finish = useCallback(() => {
     try {
       localStorage.setItem(getTourStorageKey(boot), new Date().toISOString());
     } catch { /* ignore */ }
     onClose();
-  };
+  }, [boot, onClose]);
+
+  useEffect(() => {
+    if (!open) { scrolledStepRef.current = ''; return; }
+    const t1 = setTimeout(measure, 120);
+    const t2 = setTimeout(measure, 420);
+    const t3 = setTimeout(measure, 900);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(); }
+    };
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, idx, activeView, measure, finish]);
+
+  if (!open || !step) return null;
 
   // Compute safe floating card coordinates
   const cardW = Math.min(340, viewport.w - 24);
-  const estCardH = 195;
+  const estCardH = viewport.w <= 420 ? 250 : 215;
   let cardStyle: React.CSSProperties;
   if (!rect) {
     cardStyle = {
-      top: Math.max(24, (viewport.h - estCardH) / 2),
+      top: Math.max(16, (viewport.h - estCardH) / 2),
       left: Math.max(12, (viewport.w - cardW) / 2),
       width: cardW,
+      maxHeight: Math.max(200, viewport.h - 32),
+      overflowY: 'auto',
     };
   } else {
     const spaceBelow = viewport.h - (rect.top + rect.height);
@@ -295,17 +308,17 @@ export function OnboardingTour({ boot, activeView, open, onClose, onNavigate }: 
     if (spaceBelow >= estCardH + 18) {
       top = rect.top + rect.height + 12;
     } else if (spaceAbove >= estCardH + 18) {
-      top = rect.top - estCardH - 12;
+      top = Math.max(12, rect.top - estCardH - 12);
     } else {
-      top = Math.max(14, Math.min(viewport.h - estCardH - 14, (viewport.h - estCardH) / 2));
+      top = Math.max(12, Math.min(viewport.h - estCardH - 12, (viewport.h - estCardH) / 2));
     }
     const desiredLeft = rect.left + rect.width / 2 - cardW / 2;
     const left = Math.max(12, Math.min(viewport.w - cardW - 12, desiredLeft));
-    cardStyle = { top, left, width: cardW };
+    cardStyle = { top, left, width: cardW, maxHeight: Math.max(200, viewport.h - 24), overflowY: 'auto' };
   }
 
   return (
-    <div className="tour-backdrop" role="dialog" aria-modal="true" aria-label="新手引导">
+    <div className="tour-backdrop" role="dialog" aria-modal="true" aria-label="新手引导" onClick={e => { if (e.target === e.currentTarget) finish(); }}>
       {rect ? (
         <div
           className="tour-spotlight"

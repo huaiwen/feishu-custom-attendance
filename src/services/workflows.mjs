@@ -451,19 +451,30 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
       `).all(currentMs);
 
       for (const job of pendingJobs) {
-        const payload = JSON.parse(job.payload_json || '{}');
         try {
+          let payload;
+          try {
+            payload = JSON.parse(job.payload_json || '{}');
+          } catch {
+            db.prepare("UPDATE workflow_jobs SET status = 'done', error = '任务数据损坏（JSON解析失败）', updated_at = ? WHERE id = ?")
+              .run(new Date(now()).toISOString(), job.id);
+            continue;
+          }
           if (job.type === 'approval') {
             await syncInstance(payload.instanceId, payload.code);
           } else if (job.type === 'notice') {
             const row = db.prepare('SELECT * FROM approval_requests WHERE id = ?').get(payload.instanceId);
             if (row && row.notified_hash !== payload.versionHash) {
               const approved = row.status === 'APPROVED' && !row.parse_error;
-              const ranges = JSON.parse(row.ranges_json || '[]');
+              let ranges = [];
+              try { ranges = JSON.parse(row.ranges_json || '[]'); } catch { ranges = []; }
+              const firstDateLabel = ranges.length && Number.isFinite(Date.parse(ranges[0].start))
+                ? clockParts(new Date(ranges[0].start)).date
+                : '审批状态更新';
               const card = buildInfoCard(
                 config,
                 `${WORKFLOW_LABELS[row.kind]}${APPROVAL_STATUSES[row.status]}`,
-                ranges.length ? ranges[0].start.slice(0, 10) : '审批状态更新',
+                firstDateLabel,
                 approved
                   ? row.kind === 'leave'
                     ? '审批已通过，对应时段已自动免签。点击下方按钮可将请假同步至飞书日历。'
@@ -486,6 +497,7 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
               const user = await api.contact(payload.openId);
               if (user) {
                 const status = user.status?.is_resigned ? 'resigned' : user.status?.is_exited ? 'exited' : user.status?.is_frozen ? 'frozen' : 'active';
+                const tsNow = new Date(now()).toISOString();
                 db.prepare(`
                   UPDATE users SET
                     name = COALESCE(NULLIF(?, ''), name),
@@ -493,6 +505,7 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
                     job_title = CASE WHEN ? != '' THEN ? ELSE job_title END,
                     avatar_url = CASE WHEN ? != '' THEN ? ELSE avatar_url END,
                     feishu_status = ?,
+                    active = CASE WHEN ? != 'active' THEN 0 ELSE active END,
                     feishu_synced_at = ?,
                     updated_at = ?
                   WHERE open_id = ?
@@ -500,8 +513,18 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
                   user.name || '', user.employee_no || '', user.employee_no || '',
                   user.job_title || '', user.job_title || '',
                   user.avatar?.avatar_240 || '', user.avatar?.avatar_240 || '',
-                  status, new Date(now()).toISOString(), new Date(now()).toISOString(), payload.openId,
+                  status, status, tsNow, tsNow, payload.openId,
                 );
+                if (status !== 'active') {
+                  const localU = db.prepare('SELECT id FROM users WHERE open_id = ?').get(payload.openId);
+                  if (localU) {
+                    db.prepare("UPDATE users SET role = 'user' WHERE id = ?").run(localU.id);
+                    db.prepare('DELETE FROM group_admins WHERE user_id = ?').run(localU.id);
+                    db.prepare('DELETE FROM location_admins WHERE user_id = ?').run(localU.id);
+                    db.prepare('DELETE FROM workstation_assignments WHERE user_id = ?').run(localU.id);
+                  }
+                  db.prepare('DELETE FROM sessions WHERE open_id = ?').run(payload.openId);
+                }
               }
             }
           }
@@ -535,34 +558,45 @@ export function createWorkflowService({ db, config, api, now = Date.now }) {
           }
         }
         if (archivedCount < 25) {
-          const latest = db.prepare('SELECT * FROM approval_requests WHERE id = ?').get(r.id);
-          const u = latest.user_id ? db.prepare('SELECT * FROM users WHERE id = ?').get(latest.user_id) : null;
-          if (await syncArchiveRecord(`approval:${r.id}`, formatApprovalArchiveFields(latest, u))) archivedCount++;
+          try {
+            const latest = db.prepare('SELECT * FROM approval_requests WHERE id = ?').get(r.id);
+            const u = latest.user_id ? db.prepare('SELECT * FROM users WHERE id = ?').get(latest.user_id) : null;
+            if (await syncArchiveRecord(`approval:${r.id}`, formatApprovalArchiveFields(latest, u))) archivedCount++;
+          } catch (archiveErr) {
+            setMeta(db, 'workflow_last_error', `审批归档失败(${r.id}): ${archiveErr?.message || '未知错误'}`);
+          }
         }
       }
 
-      // Archive unarchived punches (bounded batch)
-      const unarchivedPunches = db.prepare(`
+      // Archive unarchived punches AND re-sync punches modified by corrections (bounded batch)
+      const punchesToArchive = db.prepare(`
         SELECT p.*, u.name AS user_name, u.department_path
         FROM punch_records p
         JOIN users u ON u.id = p.user_id
         LEFT JOIN bitable_archive b ON b.business_key = 'punch:' || p.id
         WHERE b.business_key IS NULL
-        ORDER BY p.created_at ASC LIMIT 25
+           OR p.source IN ('manual_correction', 'coupon_correction')
+        ORDER BY CASE WHEN b.business_key IS NULL THEN 0 ELSE 1 END, COALESCE(b.synced_at, '') ASC, p.created_at DESC LIMIT 200
       `).all();
-      for (const p of unarchivedPunches) {
+      let punchArchived = 0;
+      for (const p of punchesToArchive) {
+        if (punchArchived >= 25) break;
         const statusLabel = { normal: '正常', late: '晚到', early: '提前签退' }[p.status] || p.status;
-        await syncArchiveRecord(`punch:${p.id}`, {
-          '业务编号': `punch:${p.id}`,
-          '类型': p.kind === 'in' ? '签到' : '签退',
-          '员工': p.user_name,
-          '部门': p.department_path || '',
-          '开始': p.punched_at,
-          '结束': '',
-          '地点': p.workstation_label ? `${p.location_name}（${p.workstation_label}）` : p.location_name,
-          '状态': statusLabel,
-          '日历': '不写入日历',
-        });
+        try {
+          if (await syncArchiveRecord(`punch:${p.id}`, {
+            '业务编号': `punch:${p.id}`,
+            '类型': p.kind === 'in' ? '签到' : '签退',
+            '员工': p.user_name,
+            '部门': p.department_path || '',
+            '开始': p.punched_at,
+            '结束': '',
+            '地点': p.workstation_label ? `${p.location_name}（${p.workstation_label}）` : p.location_name,
+            '状态': statusLabel,
+            '日历': '不写入日历',
+          })) punchArchived++;
+        } catch (archiveErr) {
+          setMeta(db, 'workflow_last_error', `签到归档失败(${p.id}): ${archiveErr?.message || '未知错误'}`);
+        }
       }
 
       // Only clear stored error if one was actually set (ZERO idle disk write!)

@@ -486,7 +486,7 @@ export function UsersPage({ boot, onToast }: Props) {
                     {u.advisorName && <div>导师　{u.advisorName}</div>}
                     {u.researchGroup && <div>课题组　{u.researchGroup}</div>}
                     {u.workstations.map(w => <div key={w.workstationId}>{w.isPrimary ? '主工位' : '工位'}　{w.locationName} · <SeatMapLink boot={boot} locationId={w.locationId} focusDeskId={w.workstationId}>{w.displayCode || w.code}</SeatMapLink>{w.seatType === 'shared' ? '（共享）' : ''}</div>)}
-                    <div>{position.length ? position.join(' · ') : '普通成员'} · {u.coursesCount} 节课</div>
+                    <div>{position.length ? position.join(' · ') : '普通成员'}</div>
                     <div className="m-controls">
                       <button type="button" className="ud-btn" onClick={() => openEditUser(u)}><Edit3 size={15}/>档案与工位</button>
                       {isOrgAdmin && !u.isBootstrapAdmin && u.id !== boot.session.userId &&
@@ -602,7 +602,7 @@ export function UsersPage({ boot, onToast }: Props) {
                           <span className="ud-tag red" title="请在飞书开放平台将该成员加入应用可用范围">飞书不可达(230013)</span>
                         )}
                         {!u.exemptAttendance && u.appReachable !== 'out_of_scope' && (
-                          <span className="ud-tag green">正常 · {u.coursesCount}节课</span>
+                          <span className="ud-tag green">正常</span>
                         )}
                       </div>
                     </td>
@@ -787,7 +787,7 @@ export function UsersPage({ boot, onToast }: Props) {
                     <option value="org_admin">教师 / 组织管理员</option>
                   </select>
                   {form.memberType === 'teacher' && (
-                    <span className="ud-field-hint">教师身份与组织管理员权限合一，自动免签并可审批课表。</span>
+                    <span className="ud-field-hint">教师身份与组织管理员权限合一，自动免签。</span>
                   )}
                 </div>
               </div>

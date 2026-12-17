@@ -1,3 +1,5 @@
+import { payrollFixture } from './payroll-fixture.mjs';
+import { courseFixture } from './timetable-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -41,10 +43,16 @@ async function fixture(t) {
   }
   db.prepare("INSERT INTO group_admins(group_id,user_id) VALUES('ga','lead'),('gb','other')").run();
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  let ttPort;
+  const pay=await payrollFixture(t,db,{sendCard});
   const call = async (user,path,body,method=body?'POST':'GET',expected=200) => {
+    const salary=/^(withdrawals|slip|reports\/eggs|payroll-locations|locations\/[^/]+\/reward)/.test(path);
+    if (path==='payroll-locations') path='locations';
+    const course=/^(academic-calendar|course-change-requests|users\/me\/(exam-)?courses)/.test(path);
+    if(course && !ttPort) ttPort=await courseFixture(t,db,origin,sendCard);
     const {status,raw} = await new Promise((resolve,reject)=>{
-      const req=http.request({hostname:'127.0.0.1',port:server.address().port,path:'/api/'+path,method,
-        headers:{Host:new URL(origin).host,Origin:origin,Cookie:'attendance_session=sid-'+user,'Content-Type':'application/json'}}, res=>{
+      const req=http.request({hostname:'127.0.0.1',port:salary?pay.port:course?ttPort:server.address().port,path:(salary?'/payroll/api/':course?'/timetable/api/':'/api/')+path,method,
+        headers:{Host:new URL(origin).host,Origin:origin,Cookie:(salary?'payroll_session=pay-':course?'timetable_session=sid-':'attendance_session=sid-')+user,'Content-Type':'application/json'}}, res=>{
           const parts=[];
           res.on('data',c=>parts.push(c));
           res.on('end',()=>resolve({status:res.statusCode,raw:Buffer.concat(parts).toString()}));
@@ -58,8 +66,9 @@ async function fixture(t) {
   const at=(hm,date)=>t.mock.timers.setTime(+instant(hm,date));
   const add = async (name,longitude,fullHours) => {
     const loc = {name,shortName:name,latitude:40.8,longitude,radius:100,coordinateSystem:'gcj02',
-      indoorTolerant:false,eggUnitRmb:50,fullHours,adminIds:[manager]};
+      indoorTolerant:false,adminIds:[manager]};
     const {id}=await call(admin,'locations',loc);
+    await call(admin,'locations/'+id+'/reward',{fullHours,eggUnitRmb:50,expectedUnit:50,expectedFullHours:8},'PUT');
     return {...loc,id};
   };
   const school = await add('教学区',111.69,6);
@@ -73,7 +82,7 @@ async function fixture(t) {
   const punch=(kind,segmentIndex,loc,expected=200,user=student)=>
     call(user,'checkin',{kind,segmentIndex,...geo(loc)},'POST',expected);
   const today=(user=student)=>call(user,'checkin/today');
-  const report=(query='',user=lead)=>call(user,'reports?from='+day+'&to='+day+'&userId=lin'+query);
+  const report=(query='',user=lead)=>call(user,'reports/eggs?from='+day+'&to='+day+'&userId=lin'+query);
   const cycle=()=>runAutoSpotChecks(db,{config,sendCard,now:new Date()});
   return {at, cards, updates, call, school, dorm, rule, ruleId, geo, punch, today, report, cycle};
 }
@@ -99,7 +108,7 @@ test('日班跨地点签到、自动抽查、调整奖励、次日生效与跨�
   const confirm='spot-checks/'+pending.id+'/confirm';
   const passed=await call(student,confirm,geo(dorm));
   assert.equal(passed.spotCheck.locationId,dorm.id);
-  assert.equal(passed.spotCheck.bonusEggs,1);
+  assert.equal(passed.spotCheck.bonusEggs,undefined);
   assert.equal((await today()).pendingSpotChecks.length,0);
   at('12:00');
   await punch('out',0,dorm);
@@ -110,31 +119,36 @@ test('日班跨地点签到、自动抽查、调整奖励、次日生效与跨�
   const stats=await today();
   assert.equal(stats.eggSummary.today.hours,6);
   assert.equal(stats.eggSummary.today.completedShare,0.875);
-  assert.equal(stats.eggSummary.today.eggs,43.75);
-  assert.equal(stats.eggSummary.month.eggs,44.75);
+  assert.equal(stats.eggSummary.today.eggs,undefined);
+  assert.equal(stats.eggSummary.month.eggs,undefined);
+  const mine=async()=> (await call(student,'slip?month='+month)).slip;
+  assert.equal((await mine()).workStones,43.75);
+  assert.equal((await mine()).totalStones,44.75);
   assert.equal((await report()).totals.eggs,44.75);
   assert.equal((await report('&locationId='+school.id)).totals.eggs,25);
   assert.equal((await report('&locationId='+dorm.id)).totals.eggs,19.75);
   assert.match(await call(lead,'reports/eggs.csv?from='+day+'&to='+day+'&userId=lin'),/44\.75/);
   const calendar=await call(student,'reports/calendar?month='+month);
-  const detail=calendar.days.find(d=>d.date===day);
-  assert.equal(calendar.summary.workEggs,43.75);
-  assert.equal(calendar.summary.eggs,44.75);
+  const slip=await mine();
+  const detail=slip.days.find(d=>d.date===day);
+  assert.equal(calendar.summary.workEggs,undefined);
+  assert.equal(calendar.summary.eggs,undefined);
+  assert.equal(slip.totalStones,44.75);
   assert.deepEqual([detail.workEggs,detail.bonusEggs,detail.eggs],[43.75,1,44.75]);
-  assert.equal(calendar.days.filter(d=>d.bonusEggs).length,1);
+  assert.equal(slip.days.filter(d=>d.bonusEggs).length,1);
   const url='locations/'+dorm.id+'/reward';
   const patch={expectedUnit:50,expectedFullHours:8,eggUnitRmb:50,fullHours:6};
   // 教师已与组织管理员融合，普通成员/组长/基地负责人仍无权修改奖励标准
   for(const user of [student,lead,manager]) await call(user,url,patch,'PUT',403);
   const {hoursEffectiveFrom}=await call(admin,url,patch,'PUT');
   assert.equal(hoursEffectiveFrom,'2026-12-16');
-  assert.equal((await today()).eggSummary.month.eggs,44.75);
+  assert.equal((await mine()).totalStones,44.75);
   at('20:00');
   assert.equal((await cycle()).triggered,0);
   await call(lead,'spot-checks/trigger',{userId:student},'POST',409);
   await call(student,'withdrawals/request',{month},'POST',409);
   at('08:00','2026-12-16');
-  assert.equal((await today()).eggSummary.rates.find(r=>r.name===dorm.name).fullHours,6);
+  assert.equal((await call(admin,'payroll-locations')).locations.find(r=>r.name===dorm.name).fullHours,6);
   at('09:00','2027-01-01');
   const req=await call(student,'withdrawals/request',{month});
   assert.equal(req.withdrawal.totalStones,44.75);
@@ -144,12 +158,12 @@ test('日班跨地点签到、自动抽查、调整奖励、次日生效与跨�
   const {withdrawal}=await call(lead,'withdrawals/mark-paid',pay);
   assert.equal(withdrawal.amountRmb,44.75);
   await call(admin,'withdrawals/mark-paid',pay,'POST',409);
-  assert.equal((await today()).eggSummary.prevMonthWithdrawal.status,'paid');
-  const recipients = title => cards.filter(m=>title.test(m.card.header.title.content)).map(m=>m.openId).sort();
+  assert.equal((await mine()).status,'paid');
+  const recipients = title => cards.filter(m=>title.test(m.card.header.title.content)).map(m=>m.openId || m.unionId).sort();
   assert.deepEqual(recipients(/在校确认/),['ou_lin']);
   assert.equal(updates.length,1);
-  assert.deepEqual(recipients(/提现申请/),['ou_admin','ou_lead']);
-  assert.deepEqual(recipients(/已发放/),['ou_lin']);
+  assert.deepEqual(recipients(/工资领取申请/),['on_admin','on_lead','on_teacher']);
+  assert.deepEqual(recipients(/已登记发放/),['on_lin']);
 });
 
 test('漏签到补签和组长修正均回执本人，负责人和其他组无权代审', async t=>{
@@ -170,7 +184,7 @@ test('漏签到补签和组长修正均回执本人，负责人和其他组无�
   for(const user of [manager,'other',student]) await call(user,'attendance/manual-correct',manual,'POST',403);
   const c=await call(lead,'attendance/manual-correct',manual);
   await call(lead,'attendance/manual-correct',{...manual,kind:'out',note:'核实签退'});
-  assert.equal((await today()).eggSummary.today.eggs,43.75);
+  assert.equal((await call(student,'slip?month='+month)).slip.workStones,43.75);
   assert.equal(c.notification,'sent');
   assert.equal(receipt.notification,'sent');
   const personal=cards.filter(m=>/已通过|已被管理员修正/.test(m.card.header.title.content));
@@ -236,7 +250,7 @@ test('当日分配和撤销工位到次日切换，工位、围栏、日历与�
   assert.equal((await today()).nodes[0].campusArea,true);
   await punch('in',0,dorm);
   assert.equal((await report()).totals.eggs,18.75);
-  assert.equal((await call(student,'reports/calendar?month='+month)).summary.workEggs,43.75);
+  assert.equal((await call(student,'slip?month='+month)).slip.workStones,43.75);
 });
 
 test('抽查先由学生首页或组长列表发现超时，原机器人卡片都要关闭且不重复更新', async t=>{
@@ -281,7 +295,7 @@ test('组长人工复核后关闭旧抽查待办，结果通知直达抽查记�
   assert.equal((await report()).totals.eggs,25);
   await call(lead,path,{action:'voided'});
   assert.equal((await report()).totals.eggs,0);
-  assert.equal((await today()).eggSummary.today.eggs,0);
+  assert.equal((await call(student,'slip?month='+month)).slip.workStones,0);
   await call(lead,path,{action:'excused'});
   assert.equal((await report()).totals.eggs,25);
 });

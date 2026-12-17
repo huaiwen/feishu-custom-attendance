@@ -1,8 +1,9 @@
+import { readRegularCourseRows } from '../../src/services/course-periods.mjs';
 import { randomUUID } from 'node:crypto';
-import { IMU_CLASS_SLOTS, getMeta, setMeta, withTransaction, writeAuditLog } from '../db/index.mjs';
-import { assert, assertObject, cleanText } from './errors.mjs';
-import { validDate, isoWeekday } from './geo.mjs';
-import { isOrgAdmin, isTeacherApprover, managesGroup } from './access.mjs';
+import { IMU_CLASS_SLOTS, getMeta, setMeta, withTransaction, writeAuditLog } from '../../src/db/index.mjs';
+import { assert, assertObject, cleanText } from '../../src/services/errors.mjs';
+import { validDate, isoWeekday } from '../../src/services/geo.mjs';
+import { isOrgAdmin, isTeacherApprover, managesGroup } from '../../src/services/access.mjs';
 
 // 2026 fall term. IMU Academic Affairs, https://uaa.imu.edu.cn/info/1032/2863.htm
 // A default for the editor only. Never infer exam dates or change a saved course.
@@ -94,25 +95,6 @@ export function validateExamSchedule({ examStartDate, examEndDate, courses }) {
   });
 
   return { examStartDate: start, examEndDate: end, courses: cleaned };
-}
-
-// Keep the existing unique seat in user_courses for each weekday and slot.
-// Week ranges and non-overlapping series share the slot's lifetime and transaction.
-export function readRegularCourseRows(db, userIds) {
-  if (!userIds.length) return [];
-  const rows = db.prepare(`
-    SELECT c.*, m.value AS plan FROM user_courses c
-    LEFT JOIN kv_meta m ON m.key = 'course_weeks:' || c.id
-    WHERE c.user_id IN (${userIds.map(() => '?').join(',')}) ORDER BY c.weekday, c.slot_index
-  `).all(...userIds);
-  return rows.flatMap(({ plan, ...row }) => {
-    if (!plan) return [row];
-    const { semesterStart, startWeek, endWeek, others } = JSON.parse(plan);
-    return [{ ...row, semesterStart, startWeek, endWeek }, ...others.map((c, index) => ({
-      ...row, id: `${row.id}:${index + 1}`, course_name: c.courseName, classroom: c.classroom,
-      week_parity: c.weekParity, note: c.note, semesterStart: c.semesterStart, startWeek: c.startWeek, endWeek: c.endWeek,
-    }))];
-  });
 }
 
 export function getUserRegularCourses(db, userId) {
@@ -245,7 +227,7 @@ export function getUserCourseBundle(db, userId, session = null) {
   };
 }
 
-export function replaceRegularRows(db, userId, cleaned, now) {
+function replaceRegularRows(db, userId, cleaned, now) {
   db.prepare("DELETE FROM kv_meta WHERE key IN (SELECT 'course_weeks:' || id FROM user_courses WHERE user_id = ?)").run(userId);
   db.prepare('DELETE FROM user_courses WHERE user_id = ?').run(userId);
   const stmt = db.prepare(`

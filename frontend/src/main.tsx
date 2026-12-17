@@ -2,7 +2,6 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/feishu-ud.css';
 import './styles/mobile.css';
-import './styles/timetable.css';
 import './styles/seat-map.css';
 import './styles/campus.css';
 import './styles/reward-hours.css';

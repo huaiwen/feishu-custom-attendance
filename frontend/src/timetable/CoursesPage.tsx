@@ -1,4 +1,4 @@
-import { WeeklyTimetable, dayOfWeek, describeWeeks } from '../components/WeeklyTimetable';
+import { WeeklyTimetable, dayOfWeek, describeWeeks } from './WeeklyTimetable';
 import { MobileDate, useMobile } from '../components/MobileUI';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -8,7 +8,7 @@ import {
 import { api, formatShanghaiDateTime } from '../api/client';
 import type {
   BootstrapData, CourseBundle, CourseChangeRequest, CourseItem, ExamCourseItem, UserProfile,
-} from '../types';
+} from './types';
 import { Drawer } from '../components/Drawer';
 import { StatusTag } from '../components/StatusTag';
 
@@ -65,7 +65,7 @@ export function CoursesPage({ boot, onToast }: Props) {
   const isTeacher = Boolean(boot.session.isTeacher || boot.session.role === 'org_admin');
   const isManager = boot.session.role !== 'user' || isTeacher;
 
-  const [tab, setTab] = useState<'week' | 'requests'>('week');
+  const [tab, setTab] = useState<'week' | 'requests'>(location.hash === '#requests' ? 'requests' : 'week');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [targetUserId, setTargetUserId] = useState<string>(boot.session.userId || 'me');
   const [bundle, setBundle] = useState<CourseBundle | null>(null);
@@ -102,7 +102,7 @@ export function CoursesPage({ boot, onToast }: Props) {
 
   useEffect(() => {
     if (!isManager) return;
-    const url = isTeacher && boot.session.role !== 'org_admin' ? '/api/users?scope=courses' : '/api/users';
+    const url = '/api/users';
     api<{ users: UserProfile[] }>(url).then(res => {
       setUsers(res.users || []);
       if (!boot.session.userId && res.users.length > 0) {
@@ -115,7 +115,7 @@ export function CoursesPage({ boot, onToast }: Props) {
     try {
       const res = await api<{ requests: CourseChangeRequest[] }>('/api/course-change-requests');
       setRequests(res.requests || []);
-    } catch { /* ignore */ }
+    } catch (err: any) { onToast(err.message || '无法加载申请', 'error'); }
   };
 
   const loadBundle = async (uid: string, preserve?: 'regular' | 'exam' | 'both') => {
@@ -159,9 +159,9 @@ export function CoursesPage({ boot, onToast }: Props) {
   const canUnlockRegular = isTeacher && (boot.session.role === 'org_admin' || isViewingOther);
   const canUnlockExam = isManager && (boot.session.role === 'org_admin' || isViewingOther);
 
-  const preview = Boolean(boot.session.previewing);
-  const canEditRegularCells = !preview && !saving && !regularPending && (!regularLocked || regularDraftingChange);
-  const canEditExamCells = !preview && !saving && !isViewingOther && !examPending && (!examLocked || examDraftingChange);
+  const mayEdit = !isViewingOther || isTeacher;
+  const canEditRegularCells = mayEdit && !saving && !regularPending && (!regularLocked || regularDraftingChange);
+  const canEditExamCells = !saving && !isViewingOther && !examPending && (!examLocked || examDraftingChange);
 
   const pendingReviewCount = useMemo(
     () => requests.filter(r => r.status === 'pending' && r.canReview).length,
@@ -189,7 +189,7 @@ export function CoursesPage({ boot, onToast }: Props) {
       setBundle(res);
       setCourses(res.regular.courses);
       setRegularDirty(false);
-      onToast('常规课表已提交并锁定生效，有课时段自动免签', 'success');
+      onToast('常规课表已生效', 'success');
     } catch (err: any) {
       onToast(err.message || '保存失败', 'error');
     } finally {
@@ -202,7 +202,7 @@ export function CoursesPage({ boot, onToast }: Props) {
     if (!examStartDate || !examEndDate || examStartDate > examEndDate) {
       return onToast('请先设置有效的考试周起止日期', 'error');
     }
-    if (!confirm(`确认提交 ${examStartDate} 至 ${examEndDate} 的 ${examCourses.length} 场考试？这段时间只按考试安排免签，之后修改需组长审批。`)) return;
+    if (!confirm(`确认提交 ${examStartDate} 至 ${examEndDate} 的 ${examCourses.length} 场考试？这段时间暂停常规课程，之后修改需组长审批。`)) return;
     setSaving(true);
     try {
       const res = await api<CourseBundle>(`/api/users/${encodeURIComponent(targetUserId)}/exam-courses`, {
@@ -328,7 +328,7 @@ export function CoursesPage({ boot, onToast }: Props) {
     const unlock = regular ? canUnlockRegular : canUnlockExam;
     const label = regular ? '课程' : '考试';
     const reviewer = regular ? '教师' : '组长';
-    const allowed = regular || !isViewingOther;
+    const allowed = regular ? mayEdit : !isViewingOther;
     function reset() {
       if (!bundle || (dirty && !confirm('放弃这部分尚未提交的修改？'))) return;
       if (regular) {
@@ -344,7 +344,7 @@ export function CoursesPage({ boot, onToast }: Props) {
     }
     return <div className="week-actions">
       <span><strong>{label}</strong>　{pending ? '待' + reviewer + '审批' : dirty ? '草稿未提交' : locked ? '已锁定' : !allowed ? '本人填写' : '未提交'}</span>
-      {!preview && <>
+      {<>
         {pending ? <>
           {pending.canReview && <button className="ud-btn" disabled={saving} onClick={()=>{setReviewingReq(pending);setReviewNote('');}}>审核</button>}
           {pending.canCancel && <button className="ud-btn" disabled={saving} onClick={()=>handleCancelRequest(pending.id)}>撤回申请</button>}
@@ -366,13 +366,27 @@ export function CoursesPage({ boot, onToast }: Props) {
 
   const mobile = useMobile();
   const anyUnsaved = regularDirty || examDirty;
+  useEffect(() => {
+    if (!anyUnsaved) return;
+    const guard = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true; };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [anyUnsaved]);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden && !saving) {
+      void loadRequests();
+      if (!anyUnsaved && !regularDraftingChange && !examDraftingChange && !calendarOpen) void loadBundle(targetUserId, 'both');
+    }};
+    document.addEventListener('visibilitychange',refresh);
+    return () => document.removeEventListener('visibilitychange',refresh);
+  }, [targetUserId,saving,anyUnsaved,regularDraftingChange,examDraftingChange,calendarOpen]);
 
   return (
     <div className="courses-page">
       {/* Sub-tabs */}
       <div className="ud-tabs timetable-tabs">
         <button className={`ud-tab ${tab === 'week' ? 'active' : ''}`} onClick={() => setTab('week')}>周课表{(regularDirty || examDirty) && ' · 草稿'}</button>
-        <button className={`ud-tab ${tab === 'requests' ? 'active' : ''}`} onClick={() => setTab('requests')}>
+        <button className={`ud-tab ${tab === 'requests' ? 'active' : ''}`} onClick={() => {setTab('requests'); void loadRequests();}}>
           {mobile ? (isManager ? '变更审批' : '我的申请') : (isManager ? '课表变更审批' : '我的变更申请')}
           {(pendingReviewCount > 0 || myPendingCount > 0) && (
             <span className="ud-tag red" style={{ marginLeft: 5, padding: '0 6px', fontSize: 10 }}>
@@ -409,7 +423,7 @@ export function CoursesPage({ boot, onToast }: Props) {
               ))}
             </select></label>
             {isTeacher && (
-              <button type="button" className="ud-btn sm" style={{ marginLeft: 'auto' }} disabled={!bundle || saving || preview || anyUnsaved} onClick={openCalendar}>
+              <button type="button" className="ud-btn sm" style={{ marginLeft: 'auto' }} disabled={!bundle || saving || anyUnsaved} onClick={openCalendar}>
                 <Settings2 size={13} />
                 学期设置
               </button>
@@ -519,12 +533,12 @@ export function CoursesPage({ boot, onToast }: Props) {
                           )}
                         </div>
                         <div style={{ display: 'flex', gap: 8 }}>
-                          {req.canCancel && !boot.session.previewing && (
+                          {req.canCancel && (
                             <button type="button" className="ud-btn sm" onClick={() => handleCancelRequest(req.id)}>
                               撤回
                             </button>
                           )}
-                          {req.canReview && !boot.session.previewing && (
+                          {req.canReview && (
                             <button
                               type="button"
                               className="ud-btn sm primary"

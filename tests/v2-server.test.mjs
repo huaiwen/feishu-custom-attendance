@@ -1,3 +1,6 @@
+import {createTimetableServer} from '../apps/timetable/server.mjs';
+import {isoWeekday} from '../src/services/geo.mjs';
+import { courseFixture } from './timetable-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -70,7 +73,7 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     const me = await req('/api/me');
     assert.equal(me.status, 200);
     assert.equal(me.data.mode, 'demo');
-    assert.equal(me.data.classSlots.length, 4);
+    assert.equal(me.data.classSlots, undefined);
 
     // 2. Dashboard returns floorplans with IMU layout
     const dash = await req('/api/dashboard?period=am');
@@ -100,13 +103,27 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     });
     assert.equal(wsListBlocked.status, 403);
 
-    // 5. Courses PUT + GET
+    // 5. Both timetable read and write APIs have left the attendance service.
     const saveC = await req('/api/users/demo-stu1/courses', {
       method: 'PUT',
       body: { courses: [{ weekday: 2, slotIndex: 2, courseName: '计算理论', classroom: '主楼201', weekParity: 'all' }] },
     });
-    assert.equal(saveC.status, 200);
-    assert.equal(saveC.data.courses.length, 1);
+    assert.equal(saveC.status, 404);
+    assert.equal((await req('/api/users/demo-stu1/courses')).status,404);
+    assert.equal((await req('/api/course-change-requests')).status,404);
+    // Move today's seeded lesson through the independent service so that the
+    // later spot check is eligible on every weekday.
+    const timetable = createTimetableServer({env:{},dbPath:srv.config.dbPath,statePath:':memory:'});
+    await new Promise(resolve=>timetable.server.listen(0,'127.0.0.1',resolve));
+    try {
+      const ttOrigin='http://127.0.0.1:'+timetable.server.address().port;
+      const url=ttOrigin+'/timetable/api/users/demo-stu1/courses';
+      const updated=await fetch(url,{method:'PUT',headers:{Origin:ttOrigin,'Content-Type':'application/json','X-Demo-User':'ou_demo_admin'},
+        body:JSON.stringify({courses:[{weekday:isoWeekday(me.data.today)%7+1,slotIndex:2,courseName:'计算理论'}]})});
+      assert.equal(updated.status,200);
+      assert.equal((await (await fetch(url)).json()).courses.length,1);
+    } finally { await new Promise(resolve=>timetable.server.close(resolve)); }
+
 
     // 6. Reports CSV uses unified terminology
     const csvRes = await req(`/api/reports.csv?from=${me.data.today}&to=${me.data.today}`);
@@ -207,20 +224,18 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     assert.equal(groupAdminBoard.data.myGroupSummary.totalMembers, groupAdminUsers.data.users.length);
     assert.ok(groupAdminBoard.data.workstations.some(w => w.hasMyGroupMember));
 
-    // 11. Today check-in includes eggSummary & eggs CSV settlement export works
+    // 11. Attendance no longer returns payroll or offers settlement exports
     const todayRes = await req('/api/checkin/today');
     assert.equal(todayRes.status, 200);
-    assert.equal(todayRes.data.eggSummary.unitRmb, 50);
+    assert.equal(todayRes.data.eggSummary.unitRmb, undefined);
 
     const eggsCsvRes = await req(`/api/reports/eggs.csv?from=${me.data.today}&to=${me.data.today}`);
-    assert.equal(eggsCsvRes.status, 200);
-    assert.ok(eggsCsvRes.data.includes('合计灵石'));
-    assert.ok(!eggsCsvRes.data.includes('元'));
+    assert.equal(eggsCsvRes.status, 404);
 
     const calRes = await req(`/api/reports/calendar?month=${me.data.today.slice(0, 7)}`);
     assert.equal(calRes.status, 200);
     assert.ok(Array.isArray(calRes.data.days) && calRes.data.days.length >= 28);
-    assert.equal(calRes.data.summary.unitRmb, 50);
+    assert.equal(calRes.data.summary.unitRmb, undefined);
 
     // 12. Per-base Spirit Stone pricing, trusted IP subnets, group spot-check settings, and spot-check lifecycle
     const imuBefore = locs.data.locations.find(l => l.id === 'loc-imu-cs');
@@ -237,14 +252,13 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
         coordinateSystem: imuBefore.coordinateSystem,
         indoorTolerant: imuBefore.indoorTolerant,
         color: imuBefore.color,
-        eggUnitRmb: 100,
         allowedIps: '202.207.12.0/24',
       },
     });
     assert.equal(patchLocRes.status, 200);
     const locsAfterPatch = await req('/api/locations');
     const imuAfterPatch = locsAfterPatch.data.locations.find(l => l.id === 'loc-imu-cs');
-    assert.equal(imuAfterPatch.eggUnitRmb, 100);
+    assert.equal(imuAfterPatch.eggUnitRmb, undefined);
     assert.equal(imuAfterPatch.allowedIps, '202.207.12.0/24');
 
     const trigRes = await req('/api/spot-checks/trigger', {
@@ -294,13 +308,13 @@ test('Demo 模式 HTTP 全链路：看板排布图、基地前缀、工位预约
     const todayAfterFocus = await req('/api/checkin/today');
     assert.equal(todayAfterFocus.status, 200);
     assert.equal(todayAfterFocus.data.eggSummary.cultivation.focusStatus, '写论文');
-    assert.ok(typeof todayAfterFocus.data.eggSummary.today.hint === 'string' && todayAfterFocus.data.eggSummary.today.hint.length > 0);
+    assert.equal(todayAfterFocus.data.eggSummary.today.hint, undefined);
   } finally {
     await srv.close();
   }
 });
 
-test('飞书模式安全边界：未登录拦截、SQLite 持久化会话与小组件身份校验', async () => {
+test('飞书模式安全边界：未登录拦截、SQLite 持久化会话与小组件身份校验', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'daka-v2-feishu-'));
   const dbPath = join(dir, 'feishu.db');
   const env = {
@@ -415,65 +429,68 @@ test('飞书模式安全边界：未登录拦截、SQLite 持久化会话与小�
     srv.db.prepare("INSERT INTO users(id, open_id, name, group_id, role, active, feishu_status, created_at, updated_at) VALUES ('u-stu-a', 'ou_stu_a', '学生A', 'g-a', 'user', 1, 'active', ?, ?)").run(nowIso, nowIso);
     srv.db.prepare("INSERT INTO sessions(id, open_id, expires_at, created_at) VALUES ('sid-stu-a', 'ou_stu_a', ?, ?)").run(Date.now() + 60_000, nowIso);
 
+    const ttPort = await courseFixture(t,srv.db,env.BASE_URL);
+    const crossApp = await httpRequest(ttPort,'/timetable/api/me',{headers:{Host:hostHeader,Cookie:sessionCookie}});
+    assert.equal(crossApp.status,401);
     // Student A sets regular courses once -> locked
-    const firstReg = await httpRequest(port2, '/api/users/me/courses', {
+    const firstReg = await httpRequest(ttPort, '/timetable/api/users/me/courses', {
       method: 'PUT',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-stu-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-stu-a' },
       body: { courses: [{ weekday: 1, slotIndex: 1, courseName: '数据结构', classroom: '主楼102', weekParity: 'all' }] },
     });
     assert.equal(firstReg.status, 200);
     assert.equal(firstReg.data.regular.locked, true);
 
     // Second direct PUT fails with 409
-    const secondReg = await httpRequest(port2, '/api/users/me/courses', {
+    const secondReg = await httpRequest(ttPort, '/timetable/api/users/me/courses', {
       method: 'PUT',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-stu-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-stu-a' },
       body: { courses: [{ weekday: 3, slotIndex: 2, courseName: '操作系统', classroom: '主楼202', weekParity: 'all' }] },
     });
     assert.equal(secondReg.status, 409);
 
     // Submit regular change request -> group_admin CANNOT approve (403), org_admin/teacher CAN approve (200)
-    const reqReg = await httpRequest(port2, '/api/course-change-requests', {
+    const reqReg = await httpRequest(ttPort, '/timetable/api/course-change-requests', {
       method: 'POST',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-stu-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-stu-a' },
       body: { kind: 'regular', reason: '调课至周三', courses: [{ weekday: 3, slotIndex: 2, courseName: '操作系统', classroom: '主楼202', weekParity: 'all' }] },
     });
     assert.equal(reqReg.status, 200);
     const regReqId = reqReg.data.request.id;
 
-    const leadDeniedReg = await httpRequest(port2, `/api/course-change-requests/${regReqId}/review`, {
+    const leadDeniedReg = await httpRequest(ttPort, `/timetable/api/course-change-requests/${regReqId}/review`, {
       method: 'POST',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-lead-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-lead-a' },
       body: { decision: 'approved' },
     });
     assert.equal(leadDeniedReg.status, 403);
 
-    const adminApprovedReg = await httpRequest(port2, `/api/course-change-requests/${regReqId}/review`, {
+    const adminApprovedReg = await httpRequest(ttPort, `/timetable/api/course-change-requests/${regReqId}/review`, {
       method: 'POST',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: sessionCookie },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: `timetable_session=sid-${authed.data.session.userId}` },
       body: { decision: 'approved', reviewNote: '教师组同意' },
     });
     assert.equal(adminApprovedReg.status, 200);
 
     // Student A sets exam courses once -> locked -> submits exam change -> group_admin CAN approve (200)
-    const firstExam = await httpRequest(port2, '/api/users/me/exam-courses', {
+    const firstExam = await httpRequest(ttPort, '/timetable/api/users/me/exam-courses', {
       method: 'PUT',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-stu-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-stu-a' },
       body: { examStartDate: '2026-12-28', examEndDate: '2027-01-03', courses: [{ examDate: '2026-12-28', slotIndex: 1, courseName: '算法期末', classroom: '301' }] },
     });
     assert.equal(firstExam.status, 200);
     assert.equal(firstExam.data.exam.locked, true);
 
-    const reqExam = await httpRequest(port2, '/api/course-change-requests', {
+    const reqExam = await httpRequest(ttPort, '/timetable/api/course-change-requests', {
       method: 'POST',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-stu-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-stu-a' },
       body: { kind: 'exam', reason: '改期至周二', examStartDate: '2026-12-28', examEndDate: '2027-01-03', courses: [{ examDate: '2026-12-29', slotIndex: 1, courseName: '算法期末', classroom: '302' }] },
     });
     assert.equal(reqExam.status, 200);
 
-    const leadApprovedExam = await httpRequest(port2, `/api/course-change-requests/${reqExam.data.request.id}/review`, {
+    const leadApprovedExam = await httpRequest(ttPort, `/timetable/api/course-change-requests/${reqExam.data.request.id}/review`, {
       method: 'POST',
-      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'attendance_session=sid-lead-a' },
+      headers: { Host: hostHeader, Origin: 'https://14.103.72.107:8443', Cookie: 'timetable_session=sid-u-lead-a' },
       body: { decision: 'approved', reviewNote: '组长同意' },
     });
     assert.equal(leadApprovedExam.status, 200);

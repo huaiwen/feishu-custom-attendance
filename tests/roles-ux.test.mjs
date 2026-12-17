@@ -1,3 +1,4 @@
+import { formatEggsCsv } from '../apps/payroll/settlement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAttendanceServer } from '../src/server.mjs';
@@ -6,7 +7,7 @@ import { triggerSpotCheck, confirmSpotCheck, expirePendingSpotChecks } from '../
 import { upsertScheduleOverrides } from '../src/services/schedule-engine.mjs';
 import { buildWorkstationBoard } from '../src/services/workstations.mjs';
 import { adminDirectCorrect, buildUserEggSummary, buildAttendanceReport, formatReportCsv,
-  buildDashboard, buildBaseCompanionStats, buildUserMonthlyCalendar, formatEggsCsv,
+  buildDashboard, buildBaseCompanionStats, buildUserMonthlyCalendar,
   correctionOptions, submitPunch, createCorrectionRequest, reviewCorrectionRequest } from '../src/services/attendance.mjs';
 import { getTerms, updateTerms, displayTerms } from '../src/services/terms.mjs';
 

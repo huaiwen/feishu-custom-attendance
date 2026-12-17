@@ -60,3 +60,65 @@
   .week-grid th small { font-size:11px; }
   .weekly-planner { padding:8px 6px; }
 }
+
+@media (max-width:820px) {
+  .ud-tabs.timetable-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+  .ud-tabs.timetable-tabs .ud-tab { padding:0 2px; font-size:14px; }
+  .course-target.ud-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+  .course-target > span { display:none; }
+  .course-target.ud-toolbar select { width:100% !important; font-size:15px; }
+  .courses-page .ud-toolbar { padding:10px 12px; }
+  .courses-page .ud-banner { padding:10px 12px; font-size:13px; }
+  .courses-page .ud-banner span { font-size:13px !important; }
+  .courses-page .ud-toolbar .ud-btn { font-size:13px; }
+  .courses-page .ud-toolbar .ud-btn.primary:only-child { min-height:42px; }
+  .courses-page .m-picker select.ud-select { width:100% !important; }
+  .course-target .m-picker { min-width:0; }
+}
+.tt-header {background:white;border-bottom:1px solid var(--border-subtle)}
+.tt-inner,.tt-main {max-width:1010px;padding:0 24px;margin:auto}
+.tt-inner,.tt-brand {display:flex;gap:14px;align-items:center}
+.tt-inner {height:66px}
+.tt-brand {gap:9px;margin-right:auto;color:var(--lark-blue)}
+.tt-brand h1 {font-size:19px;letter-spacing:.01em;color:var(--ink-primary);font-weight:650}
+.tt-account,.tt-demo {font-size:14px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tt-demo {width:auto}
+.tt-account {border:none;background:none;padding:10px 4px}
+.tt-main {padding-top:12px;padding-bottom:calc(32px + env(safe-area-inset-bottom));overflow-wrap:anywhere}
+.tt-main .ud-card {box-shadow:none}
+.tt-login {max-width:370px;padding:40px 24px;margin:20vh auto;text-align:center}
+.tt-login .tt-brand {justify-content:center}
+.tt-login p {margin:22px auto;color:var(--ink-secondary)}
+.tt-panel {display:grid;gap:16px;font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.tt-panel article {border-bottom:1px solid var(--border-subtle);padding-bottom:14px}
+.tt-panel small {color:var(--ink-secondary)}
+.tt-bad {color:var(--red-ink)}
+.week-grid button small {display:block;font-weight:400;margin-top:3px}
+.week-grid button {transition:background-color .14s,border-color .14s}
+.week-grid button:enabled:active {background:#dbe8ff}
+.week-grid {animation:tt-enter .18s ease-out}
+@keyframes tt-enter {from{opacity:.65;transform:translateY(3px)}}
+@media (prefers-reduced-motion: reduce) {.week-grid,.week-grid button {animation:none;transition:none}}
+@media (min-width:821px) {
+ .tt-main .weekly-planner {padding:18px 24px}
+ .week-grid {border-spacing:5px}
+ .week-grid button {min-height:72px;border-radius:8px}
+ .week-grid button:not(.has-exam,.has-course) {background:#f5f7fa;color:#98a2b5}
+ .week-grid .is-today {background:var(--lark-blue-tint);border-radius:8px}
+ .tt-main .week-save {padding:8px 24px 14px}
+}
+@media (max-width:820px) {
+ .tt-inner {gap:8px;height:56px;padding:0 12px}
+ .tt-main {padding:4px 8px calc(20px + env(safe-area-inset-bottom))}
+ .tt-brand {gap:6px}
+ .tt-brand h1 {font-size:17px;white-space:nowrap}
+ .tt-account,.tt-demo {max-width:104px;padding-inline:4px;font-size:13px}
+ .tt-inner .ud-btn {font-size:13px;padding:0 8px;min-height:36px}
+ .tt-main .week-actions {gap:5px}
+ .tt-main .week-actions .ud-btn {padding:0 9px}
+}
+@media (max-width:360px) {
+ .tt-inner {padding:0 8px;gap:6px}
+ .tt-inner .tt-brand svg {display:none}
+ .tt-inner .tt-demo {max-width:98px}
+}

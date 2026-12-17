@@ -1,3 +1,5 @@
+import { payrollFixture } from './payroll-fixture.mjs';
+import { computeUserMonthSettlement, requestMonthlyWithdrawal, markWithdrawalPaid } from '../apps/payroll/settlement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -10,7 +12,6 @@ import { buildWorkstationBoard, createWorkstationBooking } from '../src/services
 import {
   submitPunch, createCorrectionRequest, adminDirectCorrect, buildAttendanceReport,
   buildDashboard, buildBaseCompanionStats, buildUserEggSummary, computeDayEggStats, buildUserMonthlyCalendar,
-  computeUserMonthSettlement, requestMonthlyWithdrawal, markWithdrawalPaid,
 } from '../src/services/attendance.mjs';
 
 const uid = 'demo-stu3';
@@ -152,6 +153,7 @@ test('工位、课题组搜索在报表和两种 CSV 中一致，且不扩大可
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   db.prepare('UPDATE users SET research_group=? WHERE id=?').run('回归测试组',uid);
+  const payroll=await payrollFixture(t,db,{demo:true});
   const root='http://127.0.0.1:'+server.address().port+'/api/reports';
   for(const search of ['imu-f1','回归测试组']){
     const query='?'+new URLSearchParams({from:day,to:day,search});
@@ -160,7 +162,8 @@ test('工位、课题组搜索在报表和两种 CSV 中一致，且不扩大可
     assert.equal(json.nodes.length,4);
     assert.equal(json.totals.totalUsers,1);
     const details=await (await fetch(root+'.csv'+query)).text();
-    const eggs=await (await fetch(root+'/eggs.csv'+query)).text();
+    assert.equal((await fetch(root+'/eggs.csv'+query)).status,404);
+    const eggs=await (await fetch(payroll.base+'/api/reports/eggs.csv'+query,{headers:{'X-Demo-User':'ou_demo_admin'}})).text();
     assert.equal(details.trim().split('\n').length,5);
     assert.equal(eggs.trim().split('\n').length,3);
     assert.ok(details.includes('IMU-F1') && eggs.includes('IMU-F1'));

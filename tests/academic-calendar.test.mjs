@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase, setMeta } from '../src/db/index.mjs';
-import { createAttendanceServer } from '../src/server.mjs';
+import { createTimetableServer } from '../apps/timetable/server.mjs';
 import { getAcademicCalendar, getUserCourseBundle, saveAcademicCalendar, saveUserRegularCourses,
-  saveUserExamCourses, createCourseChangeRequest, reviewCourseChangeRequest } from '../src/services/courses.mjs';
+  saveUserExamCourses, createCourseChangeRequest, reviewCourseChangeRequest } from '../apps/timetable/courses.mjs';
 import { getEffectiveDayCourses, loadScheduleContext } from '../src/services/schedule-engine.mjs';
-import { buildWorkstationBoard, saveUserCourses } from '../src/services/workstations.mjs';
+import { buildWorkstationBoard } from '../src/services/workstations.mjs';
 import { buildAttendanceReport } from '../src/services/attendance.mjs';
 
 const admin = { userId: 'demo-admin', name: '张老师', role: 'org_admin' };
@@ -50,7 +50,7 @@ test('同一格允许分段与单双周交替，重复、倒序、越界、无�
     assert.throws(()=>saveUserRegularCourses(db,admin,student.userId,items,{forceDirect:true}));
     assert.deepEqual(getUserCourseBundle(db,student.userId).regular.courses,original);
   }
-  saveUserCourses(db,admin,student.userId,[]);
+  saveUserRegularCourses(db,admin,student.userId,[],{forceDirect:true});
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM kv_meta WHERE key LIKE 'course_weeks:%'").get().n,0);
 });
 
@@ -93,12 +93,12 @@ test('单改课程的结束周也必须等审批，教师批准后考勤与工�
 });
 
 test('学期设置及考试周接口鉴权，教师不能替他人填写考试周，审批权限独立', async t=>{
-  const {server,db,config}=createAttendanceServer({dbPath:':memory:',env:{PORT:'0'}});
+  const {server,db,config}=createTimetableServer({dbPath:':memory:',env:{PORT:'0'}});
   assert.equal(config.mode,'demo');
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>new Promise(r=>server.close(r)));
   const origin=`http://127.0.0.1:${server.address().port}`;
-  const put=(user,path,body)=>fetch(origin+path,{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json','X-Demo-User':`ou_demo_${user}`},body:JSON.stringify(body)});
+  const put=(user,path,body)=>fetch(origin+'/timetable'+path,{method:'PUT',headers:{Origin:origin,'Content-Type':'application/json','X-Demo-User':`ou_demo_${user}`},body:JSON.stringify(body)});
   const settings={semesterStart:'2027-03-01',weekCount:20};
   for(const who of ['stu3','lead'])assert.equal((await put(who,'/api/academic-calendar',settings)).status,403);
   assert.equal((await put('admin','/api/academic-calendar',{...settings,semesterStart:'2027-03-02'})).status,400);

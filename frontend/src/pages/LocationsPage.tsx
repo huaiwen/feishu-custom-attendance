@@ -1,7 +1,7 @@
 import { SeatMapLink } from '../components/SeatMap';
 import { labelsFor } from '../terms';
 import React, { useEffect, useMemo, useState } from 'react';
-import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid, Users, Search, Gem } from 'lucide-react';
+import { MapPin, Plus, Edit3, Trash2, ShieldCheck, Armchair, LayoutGrid, Users, Search } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem } from '../types';
 import { Drawer } from '../components/Drawer';
@@ -11,9 +11,10 @@ import { BaseWorkstationConfig } from '../components/BaseWorkstationConfig';
 interface Props {
   boot: BootstrapData;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
+  onSimulateDeskQr?: (token: string) => void;
 }
 
-export function LocationsPage({ boot, onToast }: Props) {
+export function LocationsPage({ boot, onToast, onSimulateDeskQr }: Props) {
   const labels = labelsFor(boot);
   const isOrgAdmin = boot.session.role === 'org_admin';
   const [locations, setLocations] = useState<LocationItem[]>([]);
@@ -34,9 +35,6 @@ export function LocationsPage({ boot, onToast }: Props) {
   const [radius, setRadius] = useState(200);
   const [indoorTolerant, setIndoorTolerant] = useState(true);
   const [color, setColor] = useState('#3370ff');
-  const [eggUnitRmb, setEggUnitRmb] = useState<number | ''>(50);
-  const [fullHours, setFullHours] = useState<number | ''>(8);
-  const [rewardOnly, setRewardOnly] = useState(false);
   const [allowedIps, setAllowedIps] = useState('');
   const [adminIds, setAdminIds] = useState<string[]>([]);
   const [adminSearch, setAdminSearch] = useState('');
@@ -71,9 +69,7 @@ export function LocationsPage({ boot, onToast }: Props) {
     return candidates.filter(u => `${u.name} ${u.departmentPath || ''}`.toLowerCase().includes(q));
   }, [allUsers, adminSearch]);
 
-  const openEdit = (loc?: LocationItem, quick = false) => {
-    setRewardOnly(quick);
-    setFullHours(loc?.pendingFullHours ?? loc?.fullHours ?? 8);
+  const openEdit = (loc?: LocationItem) => {
     setDrawerItem(loc || { isNew: true });
     setName(loc?.name || '');
     setShortName(loc?.shortName || '');
@@ -85,7 +81,6 @@ export function LocationsPage({ boot, onToast }: Props) {
     setRadius(loc?.radius ?? 200);
     setIndoorTolerant(loc ? loc.indoorTolerant : true);
     setColor(loc?.color || '#3370ff');
-    setEggUnitRmb(loc?.eggUnitRmb ?? 50);
     setAllowedIps(loc?.allowedIps || '');
     setAdminIds(loc?.adminIds || []);
     setAdminSearch('');
@@ -93,7 +88,7 @@ export function LocationsPage({ boot, onToast }: Props) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rewardOnly && (latitude === '' || longitude === '')) return onToast('请在地图上选点或填写经纬度坐标', 'error');
+    if (latitude === '' || longitude === '') return onToast('请在地图上选点或填写经纬度坐标', 'error');
     setSaving(true);
     try {
       const payload: any = {
@@ -106,19 +101,11 @@ export function LocationsPage({ boot, onToast }: Props) {
         color,
         allowedIps,
       };
-      const rewardPatch = {
-        eggUnitRmb: Number(eggUnitRmb), fullHours: Number(fullHours),
-        expectedFullHours: drawerItem?.pendingFullHours ?? drawerItem?.fullHours,
-        expectedUnit: drawerItem?.eggUnitRmb,
-      };
-      if (isOrgAdmin) Object.assign(payload, rewardPatch, { adminIds });
+      if (isOrgAdmin) Object.assign(payload, { adminIds });
       const path = `/api/locations/${encodeURIComponent(drawerItem.id)}`;
-      const result = rewardOnly
-        ? await api(path + '/reward', rewardPatch, 'PUT')
-        : drawerItem?.isNew ? await api('/api/locations', payload, 'POST') : await api(path, payload, 'PATCH');
-      const saved = rewardOnly ? '奖励已保存' : drawerItem?.isNew ? `${labels.site}已添加` : `${labels.site}已更新`;
-      onToast(result.hoursEffectiveFrom && result.hoursEffectiveFrom > boot.today
-        ? `${saved}，满额时长从 ${result.hoursEffectiveFrom} 生效` : saved, 'success');
+      if (drawerItem?.isNew) await api('/api/locations', payload, 'POST');
+      else await api(path, payload, 'PATCH');
+      onToast(drawerItem?.isNew ? `${labels.site}已添加` : `${labels.site}已更新`, 'success');
       setDrawerItem(null);
       await load();
     } catch (err: any) {
@@ -139,32 +126,6 @@ export function LocationsPage({ boot, onToast }: Props) {
     }
   };
 
-  const validRate = typeof fullHours === 'number' && fullHours >= 2.5 && fullHours <= 24
-    && Number.isInteger(fullHours * 2) && typeof eggUnitRmb === 'number' && eggUnitRmb >= 0 && eggUnitRmb <= 1000;
-  const rewardFields = isOrgAdmin && <section className="location-rewards" aria-label="每日奖励">
-    <h3>每日奖励</h3>
-    <div className="reward-inputs">
-      <label>满额时长（小时）
-        <input type="number" name="fullHours" inputMode="decimal" min="2.5" max="24" step="0.5" required
-          className="ud-input tabular" value={fullHours}
-          onChange={e => setFullHours(e.target.value === '' ? '' : Number(e.target.value))} />
-      </label>
-      <label>每日上限（{labels.reward}）
-        <input type="number" name="eggUnitRmb" inputMode="decimal" min="0" max="1000" step="0.01" required
-          className="ud-input tabular" value={eggUnitRmb}
-          onChange={e => setEggUnitRmb(e.target.value === '' ? '' : Number(e.target.value))} />
-      </label>
-    </div>
-    <p>每天累计超过 2 小时开始按比例计发。满额时长可设为 2.5–24 小时，以半小时为单位。</p>
-    {validRate && <div className="reward-sample" aria-live="polite">
-      <strong>在本{labels.site}累计 6 小时</strong>
-      <span>{Math.round(Math.min(1, 6 / Number(fullHours)) * Number(eggUnitRmb) * 100) / 100} {labels.reward}</span>
-    </div>}
-    <p>每段按签到时的{labels.site}折算，跨{labels.site}累计最多 100%。抽查奖励另计。</p>
-    {!drawerItem?.isNew && <p>今天已有打卡时，新时长从次日生效。历史工时和奖励不变。</p>}
-    {drawerItem?.pendingFullHoursFrom && <p className="reward-pending">当前满 {drawerItem.fullHours} 小时，{drawerItem.pendingFullHoursFrom} 起改为 {drawerItem.pendingFullHours} 小时。</p>}
-  </section>;
-
   if (configLocation) {
     const freshLoc = locations.find(l => l.id === configLocation.id) || configLocation;
     return (
@@ -173,6 +134,7 @@ export function LocationsPage({ boot, onToast }: Props) {
         location={freshLoc}
         onBack={() => setConfigLocation(null)}
         onChanged={load}
+        onSimulateDeskQr={onSimulateDeskQr}
         onToast={onToast}
       />
     );
@@ -182,7 +144,7 @@ export function LocationsPage({ boot, onToast }: Props) {
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
         <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-          校园和宿舍可分别设为{labels.site}。选取地图中心并填写半径即可划定范围，无需建工位。{isOrgAdmin && '点击奖励金额可调整满额时长。'}
+          校园和宿舍可分别设为{labels.site}。选取地图中心并填写半径即可划定范围，无需建工位。
         </p>
         {isOrgAdmin && (
           <button className="ud-btn primary" onClick={() => openEdit()}>
@@ -213,13 +175,6 @@ export function LocationsPage({ boot, onToast }: Props) {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                   {loc.seatPrefix && <span className="ud-tag purple">前缀 {loc.seatPrefix}</span>}
-                  {isOrgAdmin ? (
-                    <button className="location-reward-button" type="button" onClick={() => openEdit(loc, true)}
-                      aria-label={`设置${loc.name}的奖励，满${loc.fullHours}小时得${loc.eggUnitRmb ?? 50}${labels.reward}`}>
-                      <Gem size={14}/>满 {loc.fullHours} 小时得 {loc.eggUnitRmb ?? 50} {labels.reward}<Edit3 size={13}/>
-                    </button>
-                  ) : <span className="ud-tag purple tabular">满 {loc.fullHours} 小时得 {loc.eggUnitRmb ?? 50} {labels.reward}</span>}
-                  {loc.pendingFullHoursFrom && <span className="reward-pending">{loc.pendingFullHoursFrom} 起满 {loc.pendingFullHours} 小时</span>}
                   <span className="ud-tag blue tabular">围栏半径 {loc.radius} 米</span>
                   <span className={`ud-tag ${loc.indoorTolerant ? 'green' : 'gray'}`}>
                     <ShieldCheck size={12} />{loc.indoorTolerant ? '室内 GPS 宽容' : '严格围栏'}
@@ -249,17 +204,16 @@ export function LocationsPage({ boot, onToast }: Props) {
 
       <Drawer
         open={Boolean(drawerItem)}
-        title={rewardOnly ? `奖励设置 · ${drawerItem?.name}` : drawerItem?.isNew ? `新增${labels.site}` : `编辑${labels.site} · ${drawerItem?.name}`}
+        title={drawerItem?.isNew ? `新增${labels.site}` : `编辑${labels.site} · ${drawerItem?.name}`}
         onClose={() => setDrawerItem(null)}
         footer={
           <>
             <button type="button" className="ud-btn" onClick={() => setDrawerItem(null)}>取消</button>
-            <button type="submit" form="loc-form" className="ud-btn primary" disabled={saving || boot.session.previewing}>{rewardOnly ? '保存奖励' : '保存地点'}</button>
+            <button type="submit" form="loc-form" className="ud-btn primary" disabled={saving || boot.session.previewing}>保存地点</button>
           </>
         }
       >
         <form id="loc-form" onSubmit={handleSave}>
-          {rewardOnly ? rewardFields : <>
           <AmapPicker
             mode={boot.mode}
             mapConfigured={boot.integration.mapConfigured}
@@ -332,7 +286,6 @@ export function LocationsPage({ boot, onToast }: Props) {
             </div>
           </div>
 
-          {rewardFields}
           <div className="ud-field">
             <label className="ud-field-label" htmlFor="location-ips">信任网络出口 IP 或网段（可选）</label>
             <input
@@ -410,7 +363,6 @@ export function LocationsPage({ boot, onToast }: Props) {
               </div>
             </div>
           )}
-          </>}
         </form>
       </Drawer>
     </div>

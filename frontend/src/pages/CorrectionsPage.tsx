@@ -138,7 +138,7 @@ export function CorrectionsPage({ boot, onToast, onAppeal, showSpots }: Props) {
   };
 
   const handleReviewSpotCheck = async (id: string, action: 'excused' | 'voided') => {
-    if (action === 'voided' && !confirm(`确定标记为「不在位」？该时段的累计工时与${labels.reward}将被作废。`)) return;
+    if (action === 'voided' && !confirm(`确定标记为「不在位」？该时段的累计工时将被作废。`)) return;
     try {
       await api(`/api/spot-checks/${encodeURIComponent(id)}/review`, { action });
       onToast(action === 'voided' ? '已标记不在位并作废本段工时' : '已标记合理免扣', 'success');
@@ -274,11 +274,6 @@ export function CorrectionsPage({ boot, onToast, onAppeal, showSpots }: Props) {
                       </td>
                       <td>
                         <span className={`ud-tag ${st.tone}`}>{st.label}</span>
-                        {sc.bonusEggs > 0 && (
-                          <div style={{ marginTop: 3, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            <span className="ud-tag purple">+{sc.bonusEggs} {labels.reward}</span>
-                          </div>
-                        )}
                         {sc.respondedAt && (
                           <div className="tabular" style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 2 }}>
                             确认于 {formatShanghaiTime(sc.respondedAt)}
@@ -350,7 +345,6 @@ export function CorrectionsPage({ boot, onToast, onAppeal, showSpots }: Props) {
                     <span>{sc.date} · {formatShanghaiTime(sc.triggeredAt).slice(0, 5)}–{formatShanghaiTime(sc.expiresAt).slice(0, 5)}</span>
                     <span>{sc.locationName}{sc.workstationLabel && <SeatMapLink boot={boot} locationId={sc.locationId} focusUserId={sc.userId} initialDate={sc.date}>{sc.workstationLabel}</SeatMapLink>}</span>
                     {sc.distance !== null && sc.distance !== undefined && <span>距{labels.site} {sc.distance}m</span>}
-                    {sc.bonusEggs > 0 && <span className="ud-tag purple">+{sc.bonusEggs} {labels.reward}</span>}
                   </div>
                   {sc.networkAnomaly && (
                     <div>

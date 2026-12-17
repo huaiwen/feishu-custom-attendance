@@ -47,18 +47,18 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
   if (tier === 'user') {
     return [
       {
-        title: `1. 一键定位，签到领${labels.reward}`,
+        title: `1. 一键定位签到`,
         body: `在允许范围内点圆形按钮签到或签退。下方可以切换时段，查看当天的地点与工位安排。`,
         view: 'checkin',
         desktopSelector: '[data-tour="punch-hero"]',
         mobileSelector: '[data-tour="punch-hero"]',
       },
       {
-        title: `2. 实时看${labels.reward}进度，下月初领取`,
-        body: `每日累计超过 2 小时开始按比例计发${labels.reward}。每段按签到${labels.site}的标准折算，下月 1 日起可申请领取。随机抽查通过另加 1 ${labels.reward}。`,
+        title: '2. 查看累计工时',
+        body: '签退后查看今日和本月累计工时，点月历明细核对每天的签到记录。',
         view: 'checkin',
-        desktopSelector: '[data-tour="spirit-ledger"]',
-        mobileSelector: '[data-tour="spirit-ledger"]',
+        desktopSelector: '[data-tour="hours-ledger"]',
+        mobileSelector: '[data-tour="hours-ledger"]',
       },
       {
         title: '3. 连签满 3 天，自动送「忘签补救卡」',
@@ -68,15 +68,8 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
         mobileSelector: '[data-tour="streak-badge"]',
       },
       {
-        title: '4. 标好课表，上课自动免签',
-        body: '点进「课表」勾选你每周上课的节次，对应时段系统会自动免签、不计未签到，共享工位也会临时腾给同门。',
-        view: 'checkin',
-        desktopSelector: '[data-tour="nav-courses"]',
-        mobileSelector: '[data-tour="mob-courses"]',
-      },
-      {
-        title: '5. 月度日历与低打扰提醒',
-        body: `点进「报告」可按月历查看每天签到状态与${labels.reward}明细，也可在「设置」里自定义低打扰或提前提醒，平时尽量不打扰你干活。`,
+        title: '4. 月度日历与低打扰提醒',
+        body: `点进「报告」可按月历查看每天签到状态与工时明细，也可在「设置」里自定义低打扰或提前提醒，平时尽量不打扰你干活。`,
         view: 'checkin',
         desktopSelector: '[data-tour="nav-reports"]',
         mobileSelector: '[data-tour="mob-reports"]',
@@ -94,8 +87,8 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
         mobileSelector: '[data-tour="mob-dashboard"]',
       },
       {
-        title: `2. 你的个人签到与${labels.reward}`,
-        body: `日常本人签到同样在「今日签到」完成：点击大圆按钮定位签到/签退，下方卡片实时展示本月${labels.reward}与连签补救卡进度。`,
+        title: '2. 个人签到与连签记录',
+        body: '在「今日签到」定位签到或签退，下方可查看工时与连签进度。',
         view: 'checkin',
         desktopSelector: '[data-tour="punch-hero"]',
         mobileSelector: '[data-tour="punch-hero"]',
@@ -108,8 +101,8 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
         mobileSelector: '[data-tour="mob-more"]',
       },
       {
-        title: '4. 签到报告：支持搜人、查月历与发放',
-        body: `在「报告」顶部可直接按姓名、工号或工位搜索组员，点姓名直达个人月历；切到「上月」可核对${labels.reward}并一键标记已发放。`,
+        title: '4. 核对组内考勤',
+        body: '在报告中搜索成员，点姓名查看个人月历。',
         view: 'reports',
         desktopSelector: '[data-tour="report-search"]',
         mobileSelector: '[data-tour="report-search"]',
@@ -142,14 +135,14 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
       },
       {
         title: '3. 实时看板与个人签到',
-        body: `「看板」聚焦本组今日出勤与待办；「签到」用于你本人日常定位签到领${labels.reward}。`,
+        body: '在看板查看本组出勤与待办，在签到页完成本人定位签到。',
         view: 'checkin',
         desktopSelector: '[data-tour="punch-hero"]',
         mobileSelector: '[data-tour="punch-hero"]',
       },
       {
-        title: `4. 签到报告：搜人、查${labels.reward}与领取标记`,
-        body: `在「报告」里可直接搜索成员姓名/工号，点击姓名直达月度日历，并按月核对${labels.reward}与网络异常记录。`,
+        title: '4. 查看签到报告',
+        body: '搜索成员姓名或工号，再点姓名查看月历，核对工时与异常。',
         view: 'reports',
         desktopSelector: '[data-tour="report-search"]',
         mobileSelector: '[data-tour="report-search"]',
@@ -160,8 +153,8 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
   // org_admin
   return [
     {
-      title: `1. ${labels.site}与工位：按${labels.site}设${labels.reward}上限与排布图`,
-      body: `在「${labels.site}与工位」为校园、宿舍等地点设置围栏。点击各${labels.site}的奖励金额，分别调整满额时长和每日上限。需要固定工位时，再配置工位图。`,
+      title: `1. 配置${labels.site}与工位`,
+      body: `为校园、宿舍等${labels.site}设置围栏。需要固定工位时，再配置工位图。`,
       view: 'locations',
       desktopSelector: '[data-tour="nav-locations"]',
       mobileSelector: '[data-tour="mob-more"]',
@@ -181,8 +174,8 @@ function getStepsForRole(tier: TourRoleTier, labels: ReturnType<typeof labelsFor
       mobileSelector: '[data-tour="mob-dashboard"]',
     },
     {
-      title: `4. 签到报告：搜人、核${labels.reward}、标发放`,
-      body: `在「签到报告」顶部输入姓名/工号/课题组即可秒搜成员，点姓名看月历；切「上月」可统一核对${labels.reward}与网络异常、导出 CSV 或一键标记发放。`,
+      title: '4. 查看签到报告',
+      body: '报告支持按姓名、工号和课题组搜索，可查看月历、核对网络异常并导出明细。',
       view: 'reports',
       desktopSelector: '[data-tour="report-search"]',
       mobileSelector: '[data-tour="report-search"]',

@@ -19,10 +19,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   group_change: '考勤组变更',
   member_change: '分组/规则',
   correction: '补签与修正',
-  course_change: '课表审批',
   schedule_change: '排班变更',
   workstation_change: '工位变更',
-  withdrawal: '奖励发放',
   spot_check: '在位抽查',
 };
 
@@ -103,7 +101,7 @@ export function NotificationDrawer({
     <Drawer
       open={open}
       title="工作台消息提醒"
-      subtitle={loadError ? '暂时无法读取最新消息' : loading ? '正在读取…' : unreadCount > 0 ? `有 ${unreadCount} 条未读提醒` : '权限、分组、排班、课表与审批动态'}
+      subtitle={loadError ? '暂时无法读取最新消息' : loading ? '正在读取…' : unreadCount > 0 ? `有 ${unreadCount} 条未读提醒` : '权限、分组、排班与审批动态'}
       onClose={onClose}
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>

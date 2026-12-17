@@ -291,7 +291,7 @@ export function SchedulesPage({ boot, onToast }: Props) {
           {locations.map(loc => <label key={loc.id}>
             <input type="checkbox" checked={ids.includes(loc.id)}
               onChange={e => updateAll({ locationIds: e.target.checked ? [...ids, loc.id] : ids.filter(id => id !== loc.id) })} />
-            <span>{loc.name}<small className="zone-rate">半径 {loc.radius} 米 · 满 {loc.fullHours} 小时得 {loc.eggUnitRmb ?? 50} {labels.reward}</small></span>
+            <span>{loc.name}<small className="zone-rate">半径 {loc.radius} 米</small></span>
           </label>)}
         </div>
         <div className="day-hint">{!ids.length && '请至少勾选一个区域。'}{isOrgAdmin

@@ -25,7 +25,7 @@ function jsonPost(body, extraHeaders = {}) {
 
 const pendingTokens = new Map();
 
-async function feishuFetch(fetchFn, url, options, label) {
+export async function feishuFetch(fetchFn, url, options, label) {
   let response;
   let data;
   try {
@@ -74,7 +74,7 @@ export async function getTenantToken({ appId, appSecret, fetch = globalThis.fetc
   return pendingTokens.get(key);
 }
 
-export async function exchangeCode({ appId, appSecret, redirectUri, code, fetch = globalThis.fetch }) {
+export async function exchangeCode({ appId, appSecret, redirectUri, code, includeTokens = false, fetch = globalThis.fetch }) {
   checkCreds(appId, appSecret);
   if (!code?.trim()) throw new Error('缺少飞书登录授权码');
   const token = await feishuFetch(fetch, `${OPEN_API}/authen/v2/oauth/token`, jsonPost({
@@ -92,6 +92,7 @@ export async function exchangeCode({ appId, appSecret, redirectUri, code, fetch 
     throw new Error('飞书身份响应不完整，请重新登录');
   }
   return {
+    ...(includeTokens ? { tokens: { access: token.access_token, refresh: token.refresh_token, expires: Date.now() + Number(token.expires_in) * 1000 } } : {}),
     openId: user.data.open_id,
     unionId: user.data.union_id || '',
     userId: user.data.user_id || '',
@@ -433,15 +434,15 @@ export function applyDirectorySync(db, directory, actor, { importOpenIds = null,
   });
 }
 
-export async function sendCardMessage({ appId, appSecret, openId, card, uuid, fetch = globalThis.fetch }) {
-  if (!/^ou_[a-zA-Z0-9]+$/.test(openId) || card?.schema !== '2.0') {
+export async function sendCardMessage({ appId, appSecret, openId, unionId, card, uuid, fetch = globalThis.fetch }) {
+  if (!(unionId ? /^on_[a-zA-Z0-9]+$/.test(unionId) : /^ou_[a-zA-Z0-9]+$/.test(openId)) || card?.schema !== '2.0') {
     throw new Error('提醒卡片参数格式不正确');
   }
   const content = JSON.stringify(card);
   if (Buffer.byteLength(content) > 30 * 1024) throw new Error('提醒卡片内容超长');
   const token = await getTenantToken({ appId, appSecret, fetch });
-  const data = await feishuFetch(fetch, `${OPEN_API}/im/v1/messages?receive_id_type=open_id`, jsonPost(
-    { receive_id: openId, msg_type: 'interactive', content, uuid },
+  const data = await feishuFetch(fetch, `${OPEN_API}/im/v1/messages?receive_id_type=${unionId ? 'union_id' : 'open_id'}`, jsonPost(
+    { receive_id: unionId || openId, msg_type: 'interactive', content, uuid },
     { Authorization: `Bearer ${token}` },
   ), '发送飞书卡片');
   if (!data.data?.message_id) throw new Error('飞书未返回消息 ID');

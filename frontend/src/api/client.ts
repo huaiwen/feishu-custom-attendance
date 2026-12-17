@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 let previewRoleHeader = '';
 let demoUserHeader = '';
 
@@ -32,7 +34,7 @@ export async function api<T = any>(path: string, body?: unknown, method?: string
     init.body = JSON.stringify(body);
   }
 
-  const res = await fetch(path, init);
+  const res = await fetch(base + path, init);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new ApiError(data.error || '请求失败，请稍后重试', res.status);
@@ -71,7 +73,7 @@ export function loadFeishuSdk(): Promise<void> {
         feishuSdkPromise = null;
         reject(new Error('飞书组件加载超时，请重试'));
       }, 15_000);
-      script.src = '/vendor/feishu-h5-sdk-1.5.48.js';
+      script.src = base + '/vendor/feishu-h5-sdk-1.5.48.js';
       script.onload = () => {
         clearTimeout(timer);
         if (!window.h5sdk) {
@@ -246,6 +248,51 @@ export function closeFeishuWindow() {
   if (typeof window.tt?.closeWindow === 'function') {
     window.tt.closeWindow();
   }
+}
+
+export function extractDeskTokenFromQr(raw: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const direct = text.match(/#desk=([A-Za-z0-9_-]+)/);
+  if (direct) return direct[1];
+  try {
+    const parsed = new URL(text);
+    const target = parsed.searchParams.get('lk_target_url');
+    if (target) {
+      const nested = decodeURIComponent(target).match(/#desk=([A-Za-z0-9_-]+)/);
+      if (nested) return nested[1];
+    }
+    const qDesk = parsed.searchParams.get('desk');
+    if (qDesk && /^[A-Za-z0-9_-]{8,120}$/.test(qDesk)) return qDesk;
+  } catch { /* fallback below */ }
+  if (/^[A-Za-z0-9_-]{12,120}$/.test(text)) return text;
+  return '';
+}
+
+export async function scanFeishuQrCode(): Promise<string> {
+  if (!isFeishuClient()) {
+    throw new Error('请在手机飞书中使用“扫一扫”扫描工位二维码，或在飞书工作台内点击扫码打卡');
+  }
+  await prepareFeishuJsapi();
+  if (typeof window.tt?.scanCode !== 'function') {
+    throw new Error('当前飞书版本不支持应用内扫码，请直接使用飞书右上角“扫一扫”扫描工位桌牌');
+  }
+  return new Promise<string>((resolve, reject) => {
+    window.tt.scanCode({
+      scanType: ['qrCode'],
+      barCodeInput: false,
+      success: (res: any) => {
+        const result = String(res?.result || '').trim();
+        if (!result) return reject(new Error('未识别到二维码内容，请对准工位桌牌重试'));
+        resolve(result);
+      },
+      fail: (err: any) => {
+        const msg = String(err?.errMsg || err?.errString || '');
+        if (/cancel/i.test(msg)) return reject(new Error('已取消扫码'));
+        reject(new Error('调起飞书扫码失败，请直接使用飞书右上角“扫一扫”扫描工位桌牌'));
+      },
+    });
+  });
 }
 
 let amapSdkPromise: Promise<any> | null = null;

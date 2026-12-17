@@ -1,9 +1,10 @@
+import { markWithdrawalPaid, requestMonthlyWithdrawal } from '../apps/payroll/settlement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { createAttendanceServer } from '../src/server.mjs';
-import { submitPunch, createCorrectionRequest, markWithdrawalPaid, requestMonthlyWithdrawal } from '../src/services/attendance.mjs';
+import { submitPunch, createCorrectionRequest, } from '../src/services/attendance.mjs';
 import { extractClientIp, triggerSpotCheck, evaluateNetworkContext } from '../src/services/presence.mjs';
 import { loadScheduleContext, resolveUserDaySchedule } from '../src/services/schedule-engine.mjs';
 
@@ -110,7 +111,7 @@ test('组长不能自审、自改资料、自发提现、编辑组织管理员�
 
   // 6. 组长不能给自己标记提现已发放
   const selfPay = await call('lead', 'withdrawals/mark-paid', 'POST', { userId: 'demo-lead', month: '2026-12', expectedAmount: 10 });
-  assert.equal(selfPay.status, 403);
+  assert.equal(selfPay.status, 404); // Withdrawal routes now live only in the payroll service.
 
   // 7. 组长不能读取全员飞书通讯录
   const dir = await call('lead', 'feishu/directory');

@@ -1,21 +1,22 @@
+import { requestMonthlyWithdrawal, markWithdrawalPaid } from '../apps/payroll/settlement.mjs';
+import { isoWeekNumber } from '../src/services/course-periods.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase, formatPrefixedSeatCode } from '../src/db/index.mjs';
 import { evaluateLocation, isoWeekday } from '../src/services/geo.mjs';
 import {
-  saveWorkstation, saveLocationLayout, saveUserCourses,
-  createWorkstationBooking, buildWorkstationBoard, isoWeekNumber,
+  saveWorkstation, saveLocationLayout,
+  createWorkstationBooking, buildWorkstationBoard,
 } from '../src/services/workstations.mjs';
 import {
   submitPunch, createCorrectionRequest, reviewCorrectionRequest,
   adminDirectCorrect, buildAttendanceReport, buildDashboard, formatReportCsv,
   computeDayEggStats, effectiveHoursToEggStats, buildUserEggSummary,
-  requestMonthlyWithdrawal, markWithdrawalPaid,
 } from '../src/services/attendance.mjs';
 import {
   saveUserRegularCourses, saveUserExamCourses, getUserCourseBundle,
   createCourseChangeRequest, reviewCourseChangeRequest, cancelCourseChangeRequest,
-} from '../src/services/courses.mjs';
+} from '../apps/timetable/courses.mjs';
 import { resolveSession } from '../src/services/access.mjs';
 import { applyDirectorySync } from '../src/services/feishu-api.mjs';
 import { createReminderService, buildWidgetPayload, listUserNotifications } from '../src/services/reminders.mjs';
@@ -101,10 +102,10 @@ test('IMU 7x4 课表联动考勤（上课中免登）+ 共享工位冲突/临时
   const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
   const wednesday = '2026-12-09';
   // Clear seeded courses for stu1 & stu2 so we test cleanly on Wednesday (weekday=3)
-  saveUserCourses(db, actor, 'demo-stu1', [
+  saveUserRegularCourses(db, actor, 'demo-stu1', [
     { weekday: 3, slotIndex: 1, courseName: '机器学习前沿', classroom: '主楼 302', weekParity: 'all' },
   ]);
-  saveUserCourses(db, actor, 'demo-stu2', []);
+  saveUserRegularCourses(db, actor, 'demo-stu2', []);
 
   // At 09:30 AM: stu1 is in class (上课中), stu2 is expected on shared desk IMU-F2 => NO conflict!
   const boardAm = buildWorkstationBoard(db, { locationId: 'loc-imu-cs', date: wednesday, period: 'am' }, new Date('2026-12-09T09:30:00+08:00'));
@@ -592,7 +593,7 @@ test('教师组成员自动免签，且共享工位排布图准确标出当前�
   // Shared desk with 2 students: put stu1 in class during Wed AM, verify currentExpected shows only stu2
   const stu1 = db.prepare('SELECT id FROM users WHERE id = ?').get('demo-stu1');
   const stu2 = db.prepare('SELECT id FROM users WHERE id = ?').get('demo-stu2');
-  saveUserCourses(db, actor, stu1.id, [
+  saveUserRegularCourses(db, actor, stu1.id, [
     { weekday: 3, slotIndex: 1, courseName: '高级算法', classroom: '主楼101', weekParity: 'all' },
   ]);
   saveWorkstation(db, actor, null, {
@@ -850,7 +851,7 @@ test('课表锁定与分级审批：常规课表设一次锁死改需教师组�
   cancelCourseChangeRequest(db, leadSession, leadOwnExamReq.id);
 });
 
-test('全链路飞书机器人提醒卡片：权限变更、考勤组变更、补签/调班/工位/提现/抽查复核通知', async () => {
+test('全链路飞书机器人提醒卡片：权限变更、考勤组变更、补签/调班/工位/抽查复核通知', async () => {
   const db = openDatabase(':memory:', { mode: 'demo', seedDemo: true });
   const nowIso = '2026-12-15T10:00:00+08:00';
   const admin = db.prepare('SELECT * FROM users WHERE id = ?').get('demo-admin');
@@ -955,7 +956,7 @@ test('全链路飞书机器人提醒卡片：权限变更、考勤组变更、�
   assert.ok(sent[2].text.includes('移除成员：旧成员甲'));
   assert.ok(sent[2].text.includes(`操作人：${lead.name}`));
 
-  // 3. Correction reviewed, manual correction, schedule override, workstation change, withdrawal, spot-check review
+  // 3. Correction reviewed, manual correction, schedule override, workstation change, spot-check review
   await rem.notifyCorrectionReviewed({
     id: 'corr-1',
     user_id: stu1.id,
@@ -996,26 +997,6 @@ test('全链路飞书机器人提醒卡片：权限变更、考勤组变更、�
   });
   assert.equal(sent.at(-1).title, '你的工位绑定发生了变更');
   assert.ok(sent.at(-1).text.includes('IMU-A1（主工位）'));
-
-  const beforeWd = sent.length;
-  await rem.notifyWithdrawalRequested({
-    id: 'wd-1',
-    month: '2026-11',
-    workStones: 300,
-    bonusStones: 10,
-    totalStones: 310,
-  }, stu1);
-  assert.ok(sent.length > beforeWd);
-  assert.equal(sent.at(-1).title, '新的灵石提现申请');
-
-  await rem.notifyWithdrawalPaid({
-    id: 'wd-1',
-    month: '2026-11',
-    totalStones: 310,
-    note: '银行卡已转',
-  }, stu1, actorAdmin);
-  assert.equal(sent.at(-1).title, '灵石提现已发放');
-  assert.ok(sent.at(-1).text.includes('310 灵石'));
 
   await rem.notifySpotCheckReviewed({
     id: 'sc-rev-1',

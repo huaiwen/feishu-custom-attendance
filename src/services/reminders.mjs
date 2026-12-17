@@ -6,6 +6,8 @@ import { addDays, clockParts, shanghaiTimestampMs } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt } from './schedule-engine.mjs';
 import { loadRecordsAndCorrections, evaluateUserDayNodes, buildAttendanceReport, STATUS_LABELS, statusLabel } from './attendance.mjs';
 import { runAutoSpotChecks } from './presence.mjs';
+import { buildInfoCard, cardLink } from './cards.mjs';
+export { buildInfoCard, cardLink };
 
 const MINUTE = 60_000;
 const WINDOW = 5 * MINUTE;
@@ -19,58 +21,6 @@ export const DEFAULT_REMINDER_PREFS = {
   adminDigestTimes: ['10:00', '15:00', '19:00'],
   adminDigestOnlyAnomalies: true,
 };
-
-export function cardLink(config, url) {
-  return {
-    type: 'open_url',
-    default_url: url,
-    pc_url: `https://applink.feishu.cn/client/web_app/open?${new URLSearchParams({
-      appId: config.appId,
-      mode: 'appCenter',
-      reload: 'true',
-      lk_target_url: url,
-    })}`,
-  };
-}
-
-export function buildInfoCard(config, title, subtitle, details, buttonText, url, template = 'blue') {
-  const header = {
-    title: { tag: 'plain_text', content: title },
-    template,
-  };
-  if (subtitle) {
-    header.subtitle = { tag: 'plain_text', content: subtitle };
-  }
-  const elements = [
-    { tag: 'div', text: { tag: 'plain_text', content: details } },
-  ];
-  if (buttonText && url) {
-    elements.push({
-      tag: 'button',
-      text: { tag: 'plain_text', content: buttonText },
-      type: 'primary_filled',
-      width: 'fill',
-      size: 'large',
-      behaviors: [cardLink(config, url)],
-    });
-  }
-  return {
-    schema: '2.0',
-    config: {
-      width_mode: 'compact',
-      enable_forward: false,
-      update_multi: true,
-      summary: { content: subtitle ? `${title} · ${subtitle}` : title },
-    },
-    header,
-    body: {
-      direction: 'vertical',
-      padding: '12px',
-      vertical_spacing: '12px',
-      elements,
-    },
-  };
-}
 
 export function getReminderPreferences(db, userId, role) {
   const row = userId ? db.prepare('SELECT * FROM reminder_preferences WHERE user_id = ?').get(userId) : null;
@@ -266,7 +216,7 @@ export function recordNotification(db, {
 
 export function countUnreadNotifications(db, userId) {
   if (!userId) return 0;
-  const row = db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL').get(userId);
+  const row = db.prepare("SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL AND category NOT IN ('course_change','withdrawal')").get(userId);
   return Number(row?.c || 0);
 }
 
@@ -275,7 +225,7 @@ export function listUserNotifications(db, userId, { limit = 30, unreadOnly = fal
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 30));
   const rows = db.prepare(`
     SELECT * FROM notifications
-    WHERE user_id = ? ${unreadOnly ? 'AND read_at IS NULL' : ''}
+    WHERE user_id = ? AND category NOT IN ('course_change','withdrawal') ${unreadOnly ? 'AND read_at IS NULL' : ''}
     ORDER BY CASE WHEN read_at IS NULL THEN 0 ELSE 1 END, created_at DESC
     LIMIT ?
   `).all(userId, safeLimit);
@@ -301,9 +251,9 @@ export function markNotificationsRead(db, userId, { id = '', all = false } = {},
   if (!userId) return { unreadCount: 0 };
   const ts = now.toISOString();
   if (all) {
-    db.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').run(ts, userId);
+    db.prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND category NOT IN ('course_change','withdrawal')").run(ts, userId);
   } else if (id) {
-    db.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL').run(ts, id, userId);
+    db.prepare("UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL AND category NOT IN ('course_change','withdrawal')").run(ts, id, userId);
   }
   return { unreadCount: countUnreadNotifications(db, userId) };
 }
@@ -336,7 +286,7 @@ export function buildWidgetPayload(db, user, now = new Date()) {
   const latestRow = db.prepare(`
     SELECT id, category, title, body, target_view, created_at
     FROM notifications
-    WHERE user_id = ? AND read_at IS NULL
+    WHERE user_id = ? AND read_at IS NULL AND category NOT IN ('course_change','withdrawal')
     ORDER BY created_at DESC LIMIT 1
   `).get(user.id);
 
@@ -651,96 +601,6 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
     return deliver({ key, userId: user.id, openId: user.open_id, type: 'test', card });
   };
 
-  const notifyCourseChangeSubmitted = async (req, applicant) => {
-    let reviewers = [];
-    if (req.kind === 'regular') {
-      reviewers = db.prepare(`
-        SELECT DISTINCT u.* FROM users u
-        WHERE u.active = 1 AND u.id != ?
-          AND (u.role = 'org_admin' OR u.member_type = 'teacher')
-      `).all(applicant.id);
-    } else {
-      reviewers = db.prepare(`
-        SELECT DISTINCT u.* FROM users u
-        JOIN group_admins ga ON ga.user_id = u.id
-        WHERE u.active = 1 AND ga.group_id = ? AND ? != '' AND u.id != ?
-      `).all(applicant.group_id || '', applicant.group_id || '', applicant.id);
-      if (reviewers.length === 0) {
-        reviewers = db.prepare(`
-          SELECT DISTINCT u.* FROM users u
-          WHERE u.active = 1 AND (u.role = 'org_admin' OR u.member_type = 'teacher') AND u.id != ?
-        `).all(applicant.id);
-      }
-    }
-
-    const kindLabel = req.kind === 'regular' ? '常规课表' : '考试周课表';
-    const approverHint = req.kind === 'regular' ? '需教师（管理员）审批' : '需组长审批';
-    const bodyText = `申请人：${applicant.name}（${approverHint}）\n申请类型：${kindLabel}修改\n修改原因：${req.reason}\n请前往「我的课表 → 变更审批」核对变更明细并处理。`;
-    const tone = req.kind === 'regular' ? 'purple' : 'blue';
-    const createdAt = new Date(now()).toISOString();
-    for (const r of reviewers) {
-      const key = createHash('sha256').update(`course_req:${req.id}:${r.id}`).digest('hex').slice(0, 40);
-      recordNotification(db, {
-        userId: r.id,
-        category: 'course_change',
-        title: `新的${kindLabel}修改申请`,
-        body: bodyText,
-        actionLabel: '前往审批课表变更',
-        targetView: 'courses',
-        tone,
-        actorName: applicant.name,
-        dedupKey: key,
-        createdAt,
-      });
-      if (!canPushBot(r)) continue;
-      const card = buildInfoCard(
-        config,
-        `新的${kindLabel}修改申请`,
-        `${applicant.name} · ${approverHint}`,
-        bodyText,
-        '前往审批课表变更',
-        `${config.baseUrl}/#courses`,
-        tone,
-      );
-      await deliver({ key, userId: r.id, openId: r.open_id, type: 'course_change', card, meta: { requestId: req.id } }).catch(() => {});
-    }
-  };
-
-  const notifyCourseChangeReviewed = async (req, applicant, reviewer) => {
-    if (!applicant?.id) return;
-    const kindLabel = req.kind === 'regular' ? '常规课表' : '考试周课表';
-    const approved = req.status === 'approved';
-    const key = createHash('sha256').update(`course_rev:${req.id}:${req.status}`).digest('hex').slice(0, 40);
-    const title = `${kindLabel}修改${approved ? '已通过' : '已驳回'}`;
-    const bodyText = approved
-      ? `你提交的${kindLabel}修改申请已同意，新课表已立即生效并重新锁定。${req.reviewNote ? `\n审核意见：${req.reviewNote}` : ''}\n审批人：${reviewer?.name || '管理员'}`
-      : `你提交的${kindLabel}修改申请未通过。${req.reviewNote ? `\n驳回原因：${req.reviewNote}` : ''}\n审批人：${reviewer?.name || '管理员'}`;
-    const tone = approved ? 'green' : 'orange';
-    recordNotification(db, {
-      userId: applicant.id,
-      category: 'course_change',
-      title,
-      body: bodyText,
-      actionLabel: '查看最新课表',
-      targetView: 'courses',
-      tone,
-      actorName: reviewer?.name || '管理员',
-      dedupKey: key,
-      createdAt: new Date(now()).toISOString(),
-    });
-    if (!canPushBot(applicant)) return;
-    const card = buildInfoCard(
-      config,
-      title,
-      `审批人：${reviewer?.name || '管理员'}`,
-      bodyText,
-      '查看最新课表',
-      `${config.baseUrl}/#courses`,
-      tone,
-    );
-    await deliver({ key, userId: applicant.id, openId: applicant.open_id, type: 'course_change', card, meta: { requestId: req.id } }).catch(() => {});
-  };
-
   const formatNameList = names => {
     const uniq = [...new Set((names || []).filter(Boolean))];
     if (uniq.length <= 12) return uniq.join('、');
@@ -1050,81 +910,6 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
     await deliver({ key, userId: target.id, openId: target.open_id, type: 'workstation_change', card }).catch(() => {});
   };
 
-  const notifyWithdrawalRequested = async (withdrawal, applicant) => {
-    const reviewers = db.prepare(`
-      SELECT DISTINCT u.* FROM users u
-      LEFT JOIN group_admins ga ON ga.user_id = u.id
-      WHERE u.active = 1 AND u.id != ?
-        AND (u.role = 'org_admin' OR (ga.group_id = ? AND ? != ''))
-    `).all(applicant.id, applicant.group_id || '', applicant.group_id || '');
-    const { reward } = displayTerms(db, withdrawal.month);
-    const bodyText = `申请人：${applicant.name}\n结算月份：${withdrawal.month}\n申请领取：${withdrawal.totalStones} ${reward}（工时 ${withdrawal.workStones} + 彩蛋 ${withdrawal.bonusStones}）`;
-    const createdAt = new Date(now()).toISOString();
-    for (const r of reviewers) {
-      const key = createHash('sha256').update(`wd_req:${withdrawal.id}:${r.id}`).digest('hex').slice(0, 40);
-      recordNotification(db, {
-        userId: r.id,
-        category: 'withdrawal',
-        title: reward === '灵石' ? '新的灵石提现申请' : `新的${reward}领取申请`,
-        body: bodyText,
-        actionLabel: '前往核对发放',
-        targetView: 'reports',
-        tone: 'purple',
-        actorName: applicant.name,
-        dedupKey: key,
-        createdAt,
-      });
-      if (!canPushBot(r)) continue;
-      const card = buildInfoCard(
-        config,
-        reward === '灵石' ? '新的灵石提现申请' : `新的${reward}领取申请`,
-        `${applicant.name} · ${withdrawal.month}`,
-        bodyText,
-        '前往核对发放',
-        `${config.baseUrl}/#reports`,
-        'purple',
-      );
-      await deliver({ key, userId: r.id, openId: r.open_id, type: 'withdrawal', card, meta: { withdrawalId: withdrawal.id } }).catch(() => {});
-    }
-  };
-
-  const notifyWithdrawalPaid = async (withdrawal, applicant, actor) => {
-    const { reward } = displayTerms(db, withdrawal.month);
-    const target = getActiveUser(applicant?.id);
-    if (!target) return;
-    const lines = [
-      `结算月份：${withdrawal.month}`,
-      `已发放：${withdrawal.totalStones} ${reward}`,
-      `经办人：${actor?.name || '管理员'}`,
-    ];
-    if (withdrawal.note) lines.push(`发放备注：${withdrawal.note}`);
-    const bodyText = lines.join('\n');
-    const key = createHash('sha256').update(`wd_paid:${withdrawal.id || `${target.id}:${withdrawal.month}`}`).digest('hex').slice(0, 40);
-    recordNotification(db, {
-      userId: target.id,
-      category: 'withdrawal',
-      title: reward === '灵石' ? '灵石提现已发放' : `${reward}已发放`,
-      body: bodyText,
-      actionLabel: '查看月历明细',
-      targetView: 'reports',
-      tone: 'green',
-      actorName: actor?.name || '管理员',
-      dedupKey: key,
-      createdAt: new Date(now()).toISOString(),
-    });
-    if (!canPushBot(target)) return;
-    const card = buildInfoCard(
-      config,
-      reward === '灵石' ? '灵石提现已发放' : `${reward}已发放`,
-      withdrawal.month,
-      bodyText,
-      '查看月历明细',
-      `${config.baseUrl}/#reports`,
-      'green',
-    );
-    await deliver({ key, userId: target.id, openId: target.open_id, type: 'withdrawal', card }).catch(() => {});
-  };
-
   const notifySpotCheckReviewed = async (sc, actor) => {
     const target = getActiveUser(sc?.userId);
     if (!target) return;
@@ -1174,15 +959,11 @@ export function createReminderService({ db, config, sendCard, updateCard, now = 
     notifyCorrectionSubmitted,
     notifyCorrectionReviewed,
     notifyManualCorrection,
-    notifyCourseChangeSubmitted,
-    notifyCourseChangeReviewed,
     notifyPermissionChanged,
     notifyManagedGroupChanged,
     notifyUserMembershipChanged,
     notifyScheduleOverride,
     notifyWorkstationsChanged,
-    notifyWithdrawalRequested,
-    notifyWithdrawalPaid,
     notifySpotCheckReviewed,
     syncCompletedCard,
     sendTest,

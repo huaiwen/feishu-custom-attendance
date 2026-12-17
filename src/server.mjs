@@ -1,4 +1,3 @@
-import { describeRewardHours, loadRewardHours, setRewardHours } from './services/reward-hours.mjs';
 import { hasCampusRule } from './services/campus.mjs';
 import { buildSeatMap } from './services/seat-map.mjs';
 import http from 'node:http';
@@ -7,25 +6,21 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig, PROJECT_ROOT, TIMEZONE } from './config.mjs';
-import { openDatabase, withTransaction, getMeta, writeAuditLog, IMU_CLASS_SLOTS } from './db/index.mjs';
+import { openDatabase, withTransaction, getMeta, writeAuditLog } from './db/index.mjs';
 import { AppError, assert, assertObject, cleanText, cleanNumber, cleanBoolean } from './services/errors.mjs';
 import { clockParts, validDate, addDays, timeToMinutes } from './services/geo.mjs';
 import {
-  resolveSession, isOrgAdmin, isTeacherApprover, isManager, isLocationAdmin, managesGroup, managesLocation, canViewUser,
+  resolveSession, isOrgAdmin, isManager, isLocationAdmin, managesGroup, managesLocation, canViewUser,
   requireAuth, requireOrgAdmin, requireManager, requireLocationAdmin, requireManagesGroup, requireManagesLocation,
 } from './services/access.mjs';
 import {
   listWorkstations, saveWorkstation, batchCreateWorkstations, deleteWorkstation,
   setUserWorkstations, getUserWorkstations,
   createWorkstationBooking, cancelWorkstationBooking, buildWorkstationBoard,
-  saveLocationLayout, parseLayoutJson,
+  saveLocationLayout, parseLayoutJson, rotateWorkstationQrToken, SEAT_TYPE_LABELS,
 } from './services/workstations.mjs';
-import {
-  getUserCourseBundle, saveAcademicCalendar, getUserRegularCourses,
-  saveUserRegularCourses, saveUserExamCourses, unlockUserCourses,
-  createCourseChangeRequest, listCourseChangeRequests,
-  reviewCourseChangeRequest, cancelCourseChangeRequest,
-} from './services/courses.mjs';
+import { buildDeskQrUrl, inspectDeskByQrToken, submitDeskQrPunch } from './services/desk-qr.mjs';
+import { loadRewardHours, fullHoursFor } from './services/reward-hours.mjs';
 import {
   validateSegments, validateRuleInput, resolveScheduleMatrix, resolveUserDaySchedule,
   loadScheduleContext, upsertScheduleOverrides, isEffectivelyExempt,
@@ -33,9 +28,8 @@ import {
 import {
   evaluateUserDayNodes, loadRecordsAndCorrections, submitPunch,
   createCorrectionRequest, reviewCorrectionRequest, adminDirectCorrect, correctionOptions,
-  buildAttendanceReport, buildDashboard, formatReportCsv, formatEggsCsv,
+  buildAttendanceReport, buildDashboard, formatReportCsv,
   buildUserEggSummary, buildBaseCompanionStats, buildUserMonthlyCalendar, csvCell,
-  requestMonthlyWithdrawal, markWithdrawalPaid, listMonthWithdrawals,
   MEMBER_TYPE_LABELS, CORRECTION_REASONS,
 } from './services/attendance.mjs';
 import {
@@ -54,46 +48,9 @@ import {
   createFeishuSdkApi, createWorkflowService, approvalLink, workflowLedgerUrl, formatApprovalArchiveFields,
 } from './services/workflows.mjs';
 
-const MAX_BODY = 256 * 1024;
+import { MIME_TYPES, parseCookie, readJsonBody } from './http.mjs';
+
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000; // 7-day persistent SQLite session
-
-const MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-};
-
-function parseCookie(req, name) {
-  const pair = (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(`${name}=`));
-  return pair ? pair.slice(name.length + 1) : '';
-}
-
-async function readJsonBody(req) {
-  assert(req.headers['content-type']?.startsWith('application/json'), '请使用 JSON 请求', 415);
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    size += chunk.length;
-    assert(size <= MAX_BODY, '请求内容过大', 413);
-    chunks.push(chunk);
-  }
-  if (size === 0) return {};
-  try {
-    const val = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    assertObject(val);
-    return val;
-  } catch (e) {
-    if (e instanceof AppError) throw e;
-    throw new AppError('JSON 格式不正确', 400);
-  }
-}
 
 function retireGroupRole(db, userId) {
   db.prepare(`UPDATE users SET role = 'user' WHERE id = ? AND role = 'group_admin'
@@ -133,6 +90,23 @@ function validateAllowedIps(raw) {
   return items.join(', ');
 }
 
+// Time reporting shares the same calculations as payroll. Only expose
+// attendance data on the attendance origin, including nested calendar nodes.
+const payrollFields = new Set([
+  'eggs', 'eggLabel', 'eggDecimal', 'eggUnitRmb', 'primaryEggUnitRmb', 'workEggs', 'bonusEggs',
+  'rewardRmb', 'rewardRmbRaw', 'totalRewardRaw', 'unitRmb', 'egg_unit_rmb', 'bonus_eggs',
+  'prevMonthWithdrawal', 'nextWithdrawDate', 'withdrawal',
+]);
+function attendanceFields(key, value) {
+  if (payrollFields.has(key)) return undefined;
+  if (key === 'eggSummary' && value) {
+    const { hours, ongoingHours, completedShare } = value.today;
+    return { cultivation: value.cultivation, today: { hours, ongoingHours, completedShare },
+      month: { month: value.month.month, totalHours: value.month.totalHours } };
+  }
+  return value;
+}
+
 function getVisibleUsers(db, session, { includeInactive = false, includeSelf = true, groupId = '', researchGroup = '', advisorId = '', memberType = '', search = '' } = {}) {
   const all = db.prepare(`SELECT * FROM users ${includeInactive ? '' : 'WHERE active = 1'} ORDER BY role DESC, name COLLATE NOCASE ASC`).all();
   return all.filter(u => {
@@ -160,7 +134,6 @@ function getVisibleUsers(db, session, { includeInactive = false, includeSelf = t
 
 function enrichUser(db, u, groupsMap, usersMap, adminOpenIds) {
   const workstations = getUserWorkstations(db, u.id);
-  const coursesCount = getUserRegularCourses(db, u.id).length;
   const managedGroups = db.prepare('SELECT group_id FROM group_admins WHERE user_id = ?').all(u.id).map(r => r.group_id);
   const managedLocations = db.prepare(`
     SELECT la.location_id FROM location_admins la
@@ -203,7 +176,6 @@ function enrichUser(db, u, groupsMap, usersMap, adminOpenIds) {
     notes: u.notes,
     active: Boolean(u.active),
     workstations,
-    coursesCount,
   };
 }
 
@@ -276,7 +248,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
   const server = http.createServer(async (req, res) => {
     const json = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(body));
+      res.end(JSON.stringify(body, attendanceFields));
     };
     const redirect = loc => { res.writeHead(302, { Location: loc }); res.end(); };
     const setCookie = (name, val, maxAge) => {
@@ -421,7 +393,9 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
 
       if (url.pathname === '/api/settings/terms' && req.method === 'PUT') {
         requireOrgAdmin(session);
-        const terms = updateTerms(db, session, await readJsonBody(req), new Date(nowMs));
+        const changes = await readJsonBody(req);
+        assert(changes.reward === undefined, '请在工资应用设置奖励名称', 403);
+        const terms = updateTerms(db, session, changes, new Date(nowMs));
         return json(200, { terms });
       }
 
@@ -441,7 +415,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           session,
           unreadNotificationsCount: countUnreadNotifications(db, session.userId),
           terms: getTerms(db),
-          classSlots: IMU_CLASS_SLOTS,
           memberTypeLabels: MEMBER_TYPE_LABELS,
           correctionReasons: CORRECTION_REASONS,
           previewGroups: session.actualRole === 'org_admin' ? groups : [],
@@ -488,15 +461,12 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             }, nowDate))
             .filter(b => b.workstations.length > 0 || b.layout)
           : [];
-        const pendingCourseRequestsCount = listCourseChangeRequests(db, session, { status: 'pending' })
-          .filter(r => r.canReview).length;
         const notifData = listUserNotifications(db, session.userId, { limit: 6, unreadOnly: false });
         return json(200, {
           ...baseDashboard,
           period,
           managedGroupNames,
           floorplans,
-          pendingCourseRequestsCount,
           recentNotifications: notifData.notifications,
           unreadNotificationsCount: notifData.unreadCount,
         });
@@ -518,21 +488,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
               memberType: u.member_type,
               groupId: u.group_id,
               role: u.role === 'org_admin' ? 'org_admin' : (u.role === 'group_admin' || groupAdminSet.has(u.id) ? 'group_admin' : 'user'),
-            })),
-            teachers: [],
-          });
-        }
-        if (url.searchParams.get('scope') === 'courses' && isTeacherApprover(session)) {
-          const allActive = db.prepare('SELECT id, name, employee_no, department_path, research_group, member_type, group_id FROM users WHERE active = 1 ORDER BY name COLLATE NOCASE ASC').all();
-          return json(200, {
-            users: allActive.map(u => ({
-              id: u.id,
-              name: u.name,
-              employeeNo: u.employee_no,
-              departmentPath: u.department_path,
-              researchGroup: u.research_group,
-              memberType: u.member_type,
-              groupId: u.group_id,
             })),
             teachers: [],
           });
@@ -897,112 +852,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         return json(200, { workstations });
       }
 
-      const userCoursesMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/courses$/);
-      if (userCoursesMatch && req.method === 'GET') {
-        requireAuth(session);
-        const targetId = userCoursesMatch[1] === 'me' ? session.userId : decodeURIComponent(userCoursesMatch[1]);
-        assert(Boolean(targetId), '当前账号未绑定员工档案', 404);
-        const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
-        assert(Boolean(target), '成员不存在', 404);
-        assert(target.id === session.userId || isTeacherApprover(session) || managesGroup(session, target.group_id), '无权查看该成员课表', 403);
-        return json(200, getUserCourseBundle(db, targetId, session));
-      }
-
-      if (userCoursesMatch && req.method === 'PUT') {
-        requireAuth(session);
-        const targetId = userCoursesMatch[1] === 'me' ? session.userId : decodeURIComponent(userCoursesMatch[1]);
-        assert(Boolean(targetId), '当前账号未绑定员工档案', 404);
-        const target = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(targetId);
-        assert(Boolean(target), '成员不存在', 404);
-        assert(target.id === session.userId || isTeacherApprover(session), '仅本人或教师/管理员可保存常规课表', 403);
-        const body = await readJsonBody(req);
-        assert(Array.isArray(body.courses), '请提供有效的课程列表', 400);
-        // Teacher / org_admin editing another member's timetable may override directly;
-        // self-setup is strictly one-time locked and must go through teacher/admin approval!
-        const forceDirect = isTeacherApprover(session) && (target.id !== session.userId || (isOrgAdmin(session) && body.forceDirect === true));
-        saveUserRegularCourses(db, session, targetId, body.courses, { forceDirect });
-        return json(200, getUserCourseBundle(db, targetId, session));
-      }
-
-      const userExamCoursesMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/exam-courses$/);
-      if (userExamCoursesMatch && req.method === 'PUT') {
-        requireAuth(session);
-        const targetId = userExamCoursesMatch[1] === 'me' ? session.userId : decodeURIComponent(userExamCoursesMatch[1]);
-        assert(Boolean(targetId), '当前账号未绑定员工档案', 404);
-        const target = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(targetId);
-        assert(Boolean(target), '成员不存在', 404);
-        assert(target.id === session.userId, '请由成员本人填写考试周', 403);
-        const body = await readJsonBody(req);
-        saveUserExamCourses(db, session, targetId, body);
-        return json(200, getUserCourseBundle(db, targetId, session));
-      }
-
-      const userCourseUnlockMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/courses\/unlock$/);
-      if (userCourseUnlockMatch && req.method === 'POST') {
-        requireAuth(session);
-        const targetId = decodeURIComponent(userCourseUnlockMatch[1]);
-        const body = await readJsonBody(req);
-        unlockUserCourses(db, session, targetId, body.kind);
-        void reminders.notifyUserMembershipChanged({
-          targetUserId: targetId,
-          detail: `你的${body.kind === 'exam' ? '考试周课表' : '常规课表'}已解锁，可前往重新填写并锁定`,
-          actor: session,
-          buttonText: '前往修改课表',
-          targetHash: '#courses',
-        }).catch(() => {});
-        return json(200, getUserCourseBundle(db, targetId, session));
-      }
-
-      if (url.pathname === '/api/academic-calendar' && req.method === 'PUT') {
-        requireAuth(session);
-        const calendar = saveAcademicCalendar(db, session, await readJsonBody(req));
-        return json(200, { calendar });
-      }
-
-      if (url.pathname === '/api/exam-week') {
-        requireAuth(session);
-        return json(410, { error: '考试周已改为个人填写，请刷新后进入周课表。' });
-      }
-
-      if (url.pathname === '/api/course-change-requests' && req.method === 'GET') {
-        requireAuth(session);
-        const status = url.searchParams.get('status') || '';
-        const kind = url.searchParams.get('kind') || '';
-        return json(200, { requests: listCourseChangeRequests(db, session, { status, kind }) });
-      }
-
-      if (url.pathname === '/api/course-change-requests' && req.method === 'POST') {
-        requireAuth(session);
-        const body = await readJsonBody(req);
-        const targetId = (body.userId && (isTeacherApprover(session) || isManager(session)))
-          ? String(body.userId)
-          : session.userId;
-        assert(Boolean(targetId), '当前账号未绑定员工档案', 403);
-        const target = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(targetId);
-        assert(Boolean(target), '成员不存在', 404);
-        assert(target.id === session.userId || isTeacherApprover(session) || managesGroup(session, target.group_id), '无权为该成员提交课表修改申请', 403);
-        assert(body.kind !== 'exam' || targetId === session.userId, '请由成员本人提交考试周修改申请', 403);
-        const { request, applicant } = createCourseChangeRequest(db, session, targetId, body);
-        void reminders.notifyCourseChangeSubmitted(request, applicant).catch(() => {});
-        return json(200, { request });
-      }
-
-      const courseReqReviewMatch = url.pathname.match(/^\/api\/course-change-requests\/([^/]+)\/review$/);
-      if (courseReqReviewMatch && req.method === 'POST') {
-        requireAuth(session);
-        const reqId = decodeURIComponent(courseReqReviewMatch[1]);
-        const { request, applicant } = reviewCourseChangeRequest(db, session, reqId, await readJsonBody(req));
-        void reminders.notifyCourseChangeReviewed(request, applicant, session).catch(() => {});
-        return json(200, { request });
-      }
-
-      const courseReqCancelMatch = url.pathname.match(/^\/api\/course-change-requests\/([^/]+)\/cancel$/);
-      if (courseReqCancelMatch && req.method === 'POST') {
-        requireAuth(session);
-        const reqId = decodeURIComponent(courseReqCancelMatch[1]);
-        return json(200, cancelCourseChangeRequest(db, session, reqId));
-      }
-
       // Feishu Directory & Sync
       if (url.pathname === '/api/feishu/directory' && req.method === 'GET') {
         requireOrgAdmin(session);
@@ -1153,8 +1002,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
       if (url.pathname === '/api/locations' && req.method === 'GET') {
         requireAuth(session);
         const locs = db.prepare('SELECT * FROM locations WHERE archived = 0 ORDER BY created_at ASC').all();
-        const hoursHistory = loadRewardHours(db);
-        const locationDate = clockParts(new Date(nowMs)).date;
         const wsCounts = new Map(
           db.prepare('SELECT location_id, COUNT(*) AS c FROM workstations WHERE active = 1 GROUP BY location_id').all().map(r => [r.location_id, r.c]),
         );
@@ -1180,8 +1027,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
               coordinateSystem: l.coordinate_system,
               indoorTolerant: Boolean(l.indoor_tolerant),
               color: l.color,
-              eggUnitRmb: Number(l.egg_unit_rmb ?? 50),
-              ...describeRewardHours(hoursHistory, l.id, locationDate),
               allowedIps: managesLocation(session, l.id) ? (l.allowed_ips || '') : undefined,
               observedSubnets: managesLocation(session, l.id) ? getLocationObservedSubnets(db, l.id) : undefined,
               layout: parseLayoutJson(l.layout_json),
@@ -1192,31 +1037,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             };
           }),
         });
-      }
-
-      // Editing the reward from its badge does not resubmit the map or administrators.
-      const rewardMatch = url.pathname.match(/^\/api\/locations\/([^/]+)\/reward$/);
-      if (rewardMatch && req.method === 'PUT') {
-        requireOrgAdmin(session);
-        const id = decodeURIComponent(rewardMatch[1]);
-        const body = await readJsonBody(req);
-        assertObject(body);
-        const today = clockParts(new Date(nowMs)).date;
-        const unit = cleanNumber(body.eggUnitRmb, '每日奖励上限', 0, 1000);
-        const hoursEffectiveFrom = withTransaction(db, () => {
-          const prev = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(id);
-          assert(prev, '该地点已停用或不存在', 404);
-          assert(body.expectedUnit === prev.egg_unit_rmb && body.expectedFullHours !== undefined,
-            '奖励设置已变化，请刷新后重试', 409);
-          const from = setRewardHours(db, session, id, body.fullHours, today, body.expectedFullHours);
-          if (unit !== prev.egg_unit_rmb) {
-            db.prepare('UPDATE locations SET egg_unit_rmb = ?, updated_at = ? WHERE id = ?').run(unit, new Date(nowMs).toISOString(), id);
-            writeAuditLog(db, {actorId:session.userId, actorName:session.name, action:'location.reward',
-              targetType:'location', targetId:id, summary:`${prev.name}每日奖励上限由 ${prev.egg_unit_rmb} 调整为 ${unit}`});
-          }
-          return from;
-        });
-        return json(200, {id, hoursEffectiveFrom});
       }
 
       const locLayoutMatch = url.pathname.match(/^\/api\/locations\/([^/]+)\/layout$/);
@@ -1247,9 +1067,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const indoorTolerant = cleanBoolean(body.indoorTolerant, '室内GPS宽容', true);
         const color = /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color.toLowerCase() : '#3370ff';
         const allowedIps = body.allowedIps !== undefined ? validateAllowedIps(cleanText(body.allowedIps, '信任网络出口IP/网段', 500)) : undefined;
-        if (body.fullHours !== undefined) requireOrgAdmin(session);
-        let hoursEffectiveFrom = null;
-        const eggUnitRmb = body.eggUnitRmb !== undefined ? parseStrictNumber(body.eggUnitRmb, `每日${displayTerms(db, clockParts(new Date(nowMs)).date).reward}上限`, 0, 1000) : undefined;
+        assert(body.fullHours === undefined && body.eggUnitRmb === undefined, '请在工资应用设置奖励规则', 403);
         const nowIso = new Date(nowMs).toISOString();
 
         const prevLocAdmins = req.method === 'PATCH'
@@ -1263,24 +1081,17 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           if (req.method === 'PATCH') {
             const prev = db.prepare('SELECT * FROM locations WHERE id = ? AND archived = 0').get(id);
             assert(Boolean(prev), `工作${getTerms(db).site}不存在`, 404);
-            if (isOrgAdmin(session) && body.expectedUnit !== undefined) {
-              assert(body.expectedUnit === prev.egg_unit_rmb, '奖励设置已变化，请刷新后重试', 409);
-            }
-            const nextEggUnit = isOrgAdmin(session) && eggUnitRmb !== undefined ? eggUnitRmb : Number(prev.egg_unit_rmb ?? 50);
             const nextAllowedIps = allowedIps !== undefined ? allowedIps : (prev.allowed_ips || '');
             db.prepare(`
               UPDATE locations SET name = ?, short_name = ?, seat_prefix = ?, address = ?, latitude = ?, longitude = ?, radius = ?,
-                coordinate_system = ?, indoor_tolerant = ?, color = ?, egg_unit_rmb = ?, allowed_ips = ?, updated_at = ?
+                coordinate_system = ?, indoor_tolerant = ?, color = ?, allowed_ips = ?, updated_at = ?
               WHERE id = ?
-            `).run(name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nextEggUnit, nextAllowedIps, nowIso, id);
+            `).run(name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, nextAllowedIps, nowIso, id);
           } else {
             db.prepare(`
               INSERT INTO locations(id, name, short_name, seat_prefix, address, latitude, longitude, radius, coordinate_system, indoor_tolerant, color, layout_json, egg_unit_rmb, allowed_ips, archived, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, ?, ?)
-            `).run(id, name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, eggUnitRmb ?? 50, allowedIps || '', nowIso, nowIso);
-          }
-          if (body.fullHours !== undefined) {
-            hoursEffectiveFrom = setRewardHours(db, session, id, body.fullHours, clockParts(new Date(nowMs)).date, body.expectedFullHours);
+            `).run(id, name, shortName, seatPrefix, address, latitude, longitude, radius, coordinateSystem, indoorTolerant ? 1 : 0, color, 50, allowedIps || '', nowIso, nowIso);
           }
           if (updatedAdminIds !== null) {
             db.prepare('DELETE FROM location_admins WHERE location_id = ?').run(id);
@@ -1333,7 +1144,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
             }
           }
         }
-        return json(200, { id, hoursEffectiveFrom });
+        return json(200, { id });
       }
 
       if (locMatch?.[1] && req.method === 'DELETE') {
@@ -1423,6 +1234,108 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         assert(isManager(session) || isLocationAdmin(session), '无权查看工位信息', 403);
         const locationId = url.searchParams.get('locationId') || '';
         return json(200, { workstations: listWorkstations(db, { locationId }) });
+      }
+
+      if (url.pathname === '/api/workstations/qr-sheet' && req.method === 'GET') {
+        requireAuth(session);
+        assert(isOrgAdmin(session) || isLocationAdmin(session), '仅教师/组织管理员或地点管理员可导出工位二维码', 403);
+        const locationId = url.searchParams.get('locationId') || '';
+        if (locationId) {
+          requireManagesLocation(db, session, locationId);
+        }
+        const today = clockParts(new Date(nowMs)).date;
+        const hoursHistory = loadRewardHours(db);
+        const locsById = new Map(db.prepare('SELECT * FROM locations WHERE archived = 0').all().map(l => [l.id, l]));
+        const allowedLocIds = isOrgAdmin(session) ? null : new Set(session.managedLocationIds || []);
+        const rawDesks = listWorkstations(db, { locationId, includeQrToken: true });
+        const items = rawDesks
+          .filter(d => locsById.has(d.locationId) && (!allowedLocIds || allowedLocIds.has(d.locationId)))
+          .map(d => {
+            const loc = locsById.get(d.locationId);
+            return {
+              id: d.id,
+              locationId: d.locationId,
+              locationName: d.locationName,
+              locationShortName: d.locationShortName,
+              code: d.code,
+              displayCode: d.displayCode,
+              zone: d.zone,
+              buildingRoom: d.buildingRoom,
+              seatType: d.seatType,
+              seatTypeLabel: SEAT_TYPE_LABELS[d.seatType] || d.seatType,
+              capacity: d.capacity,
+              assignees: d.assignees.map(a => a.userName),
+              eggUnitRmb: Number(loc?.egg_unit_rmb ?? 50),
+              fullHours: fullHoursFor(hoursHistory, d.locationId, today),
+              qrToken: d.qrToken,
+              qrUrl: buildDeskQrUrl(config, d.qrToken),
+            };
+          });
+        return json(200, {
+          items,
+          terms: displayTerms(db, today),
+        });
+      }
+
+      const wsQrRotateMatch = url.pathname.match(/^\/api\/workstations\/([^/]+)\/qr\/rotate$/);
+      if (wsQrRotateMatch && req.method === 'POST') {
+        requireAuth(session);
+        const wsId = decodeURIComponent(wsQrRotateMatch[1]);
+        const existing = db.prepare('SELECT location_id FROM workstations WHERE id = ? AND active = 1').get(wsId);
+        assert(Boolean(existing), '工位不存在或已停用', 404);
+        requireManagesLocation(db, session, existing.location_id);
+        const rotated = rotateWorkstationQrToken(db, session, wsId);
+        return json(200, { ...rotated, qrUrl: buildDeskQrUrl(config, rotated.qrToken) });
+      }
+
+      const wsQrInspectMatch = url.pathname.match(/^\/api\/workstations\/qr\/([^/]+)$/);
+      if (wsQrInspectMatch && req.method === 'GET') {
+        requireAuth(session);
+        assert(Boolean(session.userId), '当前账号未绑定成员档案，请联系管理员先导入通讯录', 403);
+        const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(session.userId);
+        assert(Boolean(user), '成员不存在或已停用', 403);
+        const token = decodeURIComponent(wsQrInspectMatch[1]);
+        return json(200, inspectDeskByQrToken(db, user, token, new Date(nowMs)));
+      }
+
+      const wsQrPunchMatch = url.pathname.match(/^\/api\/workstations\/qr\/([^/]+)\/punch$/);
+      if (wsQrPunchMatch && req.method === 'POST') {
+        requireAuth(session);
+        assert(!session.previewing, '当前处于只读角色预览模式，无法提交打卡', 403);
+        assert(Boolean(session.userId), '当前账号未绑定成员档案，请联系管理员先导入通讯录', 403);
+        const token = decodeURIComponent(wsQrPunchMatch[1]);
+        const body = await readJsonBody(req);
+        const wsRow = db.prepare(`
+          SELECT w.location_id, l.latitude, l.longitude
+          FROM workstations w
+          JOIN locations l ON l.id = w.location_id AND l.archived = 0
+          WHERE w.qr_token = ? AND w.active = 1
+        `).get(token);
+        assert(Boolean(wsRow), '无效或已重置的工位二维码，请联系管理员确认最新桌牌', 404);
+
+        let locationInput = body.location;
+        let punchSource = 'desk_qr';
+        if (config.mode === 'demo' && body.demoPunch) {
+          locationInput = {
+            latitude: wsRow.latitude,
+            longitude: wsRow.longitude,
+            accuracy: 15,
+            coordinateSystem: 'gcj02',
+            locatedAt: new Date(nowMs).toISOString(),
+          };
+          punchSource = 'demo';
+        }
+        const clientIp = extractClientIp(req, config.trustedProxyIps);
+        const networkType = typeof body.networkType === 'string' ? body.networkType : '';
+        return json(200, submitDeskQrPunch(db, {
+          userId: session.userId,
+          qrToken: token,
+          locationInput,
+          source: punchSource,
+          clientIp,
+          networkType,
+          now: new Date(nowMs),
+        }));
       }
 
       if (url.pathname === '/api/workstations/batch' && req.method === 'POST') {
@@ -2272,46 +2185,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         return json(200, { ...resBody, notification: notification?.status || 'unavailable' });
       }
 
-      // ============ Spirit Stone Withdrawals (Next Month 1st Cash-Out) ============
-      if (url.pathname === '/api/withdrawals' && req.method === 'GET') {
-        requireAuth(session);
-        const nowDate = new Date(nowMs);
-        const month = url.searchParams.get('month') || clockParts(nowDate).date.slice(0, 7);
-        const visibleUsers = getVisibleUsers(db, session);
-        return json(200, {
-          month,
-          withdrawals: listMonthWithdrawals(db, visibleUsers.map(u => u.id), month),
-        });
-      }
-
-      if (url.pathname === '/api/withdrawals/request' && req.method === 'POST') {
-        requireAuth(session);
-        const body = await readJsonBody(req);
-        const uid = config.mode === 'demo' && body.userId ? body.userId : session.userId;
-        assert(Boolean(uid), '当前账号未绑定员工档案', 403);
-        const applicant = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(uid);
-        assert(Boolean(applicant), '成员不存在', 404);
-        const withdrawal = requestMonthlyWithdrawal(db, applicant, body.month, new Date(nowMs));
-        void reminders.notifyWithdrawalRequested(withdrawal, applicant).catch(() => {});
-        return json(200, { withdrawal });
-      }
-
-      if (url.pathname === '/api/withdrawals/mark-paid' && req.method === 'POST') {
-        requireManager(session);
-        const body = await readJsonBody(req);
-        assert(Number.isFinite(body.expectedAmount), '请刷新报表并核对实际发放金额', 409);
-        const target = db.prepare('SELECT id, group_id, role, member_type FROM users WHERE id = ?').get(body.userId);
-        assert(Boolean(target), '成员不存在', 404);
-        if (!isOrgAdmin(session)) {
-          assert(target.id !== session.userId, '分组负责人不能标记本人奖励已发放，请联系教师/管理员处理', 403);
-          assert(target.role !== 'org_admin' && target.member_type !== 'teacher', '无权操作教师/管理员奖励发放', 403);
-          requireManagesGroup(db, session, target.group_id);
-        }
-        const withdrawal = markWithdrawalPaid(db, session, body, new Date(nowMs));
-        void reminders.notifyWithdrawalPaid(withdrawal, target, session).catch(() => {});
-        return json(200, { withdrawal });
-      }
-
       // ============ Reports & CSV Export ============
       if (url.pathname === '/api/reports/calendar' && req.method === 'GET') {
         requireAuth(session);
@@ -2326,7 +2199,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         return json(200, buildUserMonthlyCalendar(db, targetUser, month, nowDate));
       }
 
-      if ((url.pathname === '/api/reports' || url.pathname === '/api/reports.csv' || url.pathname === '/api/reports/eggs.csv') && req.method === 'GET') {
+      if ((url.pathname === '/api/reports' || url.pathname === '/api/reports.csv') && req.method === 'GET') {
         requireAuth(session);
         const today = clockParts(new Date(nowMs)).date;
         const from = url.searchParams.get('from') || `${today.slice(0, 7)}-01`;
@@ -2348,13 +2221,6 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
           status: url.searchParams.get('status') || '',
         }, new Date(nowMs));
 
-        if (url.pathname === '/api/reports/eggs.csv') {
-          res.writeHead(200, {
-            'Content-Type': 'text/csv; charset=utf-8',
-            'Content-Disposition': `attachment; filename="reward-settlement-${from}_to_${to}.csv"`,
-          });
-          return res.end(formatEggsCsv(report, displayTerms(db, from, to)));
-        }
         if (url.pathname.endsWith('.csv')) {
           res.writeHead(200, {
             'Content-Type': 'text/csv; charset=utf-8',
@@ -2483,7 +2349,7 @@ export function createAttendanceServer({ env = process.env, dbPath, feishuMocks 
         const archivedCount = db.prepare('SELECT COUNT(*) AS c FROM bitable_archive').get().c;
         const unmatchedApprovals = db.prepare('SELECT id, kind, status, open_id, updated_at FROM approval_requests WHERE user_id IS NULL').all();
         const unreachableUsers = db.prepare("SELECT id, name, department_path FROM users WHERE active = 1 AND app_reachable = 'out_of_scope'").all();
-        const recentAudit = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 30').all();
+        const recentAudit = db.prepare("SELECT * FROM audit_logs WHERE action NOT LIKE 'withdrawal.%' AND action NOT IN ('location.reward','location.full_hours') ORDER BY created_at DESC LIMIT 30").all();
         return json(200, {
           mode: config.mode,
           baseUrl: config.baseUrl,

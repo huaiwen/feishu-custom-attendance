@@ -2,11 +2,11 @@ import { fullHoursFor, loadRewardHours } from './reward-hours.mjs';
 import { loadCampusHistory, resolveCampusSegment, validateCampusSegment } from './campus.mjs';
 import { getTerms } from './terms.mjs';
 import { randomUUID } from 'node:crypto';
-import { IMU_CLASS_SLOTS, formatPrefixedSeatCode, withTransaction } from '../db/index.mjs';
+import { formatPrefixedSeatCode, withTransaction } from '../db/index.mjs';
 import { assert, assertObject, cleanText, cleanBoolean } from './errors.mjs';
 import { validDate, timeToMinutes, isoWeekday, enumerateDates, shanghaiTimestampMs } from './geo.mjs';
-import { courseAppliesOnDate } from './workstations.mjs';
-import { readRegularCourseRows } from './courses.mjs';
+import { getEffectiveDayCourses, loadCourseContext } from './course-periods.mjs';
+export { getEffectiveDayCourses } from './course-periods.mjs';
 
 export function validateSegments(rawSegments, db, { allowPrimaryMode = true } = {}) {
   const { site } = getTerms(db);
@@ -96,9 +96,7 @@ export function loadScheduleContext(db, userIds, from, to) {
 
   const workstationsByUser = new Map();
   const bookingsByUserDate = new Map();
-  const coursesByUser = new Map();
-  const examCoursesByUser = new Map();
-  const examPeriodByUser = new Map();
+  const courses = loadCourseContext(db, userIds, from, to);
   const overridesByKey = new Map();
   const leavesByUser = new Map();
 
@@ -127,30 +125,6 @@ export function loadScheduleContext(db, userIds, from, to) {
       const key = `${row.user_id}:${row.date}`;
       if (!bookingsByUserDate.has(key)) bookingsByUserDate.set(key, []);
       bookingsByUserDate.get(key).push(row);
-    }
-
-    const courseRows = readRegularCourseRows(db, userIds);
-    for (const row of courseRows) {
-      if (!coursesByUser.has(row.user_id)) coursesByUser.set(row.user_id, []);
-      coursesByUser.get(row.user_id).push(row);
-    }
-
-    const examCourseRows = db.prepare(`
-      SELECT * FROM user_exam_courses
-      WHERE user_id IN (${placeholders}) AND exam_date >= ? AND exam_date <= ?
-      ORDER BY exam_date ASC, slot_index ASC
-    `).all(...userIds, from, to);
-    for (const row of examCourseRows) {
-      if (!examCoursesByUser.has(row.user_id)) examCoursesByUser.set(row.user_id, []);
-      examCoursesByUser.get(row.user_id).push(row);
-    }
-
-    const examLockRows = db.prepare(`
-      SELECT user_id, exam_start_date, exam_end_date FROM user_course_locks
-      WHERE user_id IN (${placeholders}) AND kind = 'exam' AND exam_start_date != '' AND exam_end_date != ''
-    `).all(...userIds);
-    for (const row of examLockRows) {
-      examPeriodByUser.set(row.user_id, { startDate: row.exam_start_date, endDate: row.exam_end_date });
     }
 
     const overrideRows = db.prepare(`
@@ -198,9 +172,7 @@ export function loadScheduleContext(db, userIds, from, to) {
     groupsById,
     workstationsByUser,
     bookingsByUserDate,
-    coursesByUser,
-    examCoursesByUser,
-    examPeriodByUser,
+    ...courses,
     holidaysByDate,
     rules,
     overridesByKey,
@@ -269,49 +241,6 @@ function findLeaveForNode(leaves, date, hhmm) {
   if (!leaves || leaves.length === 0) return null;
   const ts = shanghaiTimestampMs(date, hhmm);
   return leaves.find(l => l.startMs <= ts && ts <= l.endMs) || null;
-}
-
-export function isUserInExamWeek(userId, date, ctx) {
-  const personal = ctx?.examPeriodByUser?.get(userId);
-  if (personal && personal.startDate && personal.endDate && date >= personal.startDate && date <= personal.endDate) {
-    return true;
-  }
-  return false;
-}
-
-export function getEffectiveDayCourses(userId, date, ctx) {
-  if (isUserInExamWeek(userId, date, ctx)) {
-    const exams = (ctx?.examCoursesByUser?.get(userId) || []).filter(c => c.exam_date === date);
-    return exams.map(c => {
-      const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
-      return {
-        slotIndex: c.slot_index,
-        slotLabel: slot?.label || '',
-        period: slot?.period || (c.slot_index <= 2 ? 'am' : 'pm'),
-        start: slot?.start || '',
-        end: slot?.end || '',
-        courseName: c.course_name.startsWith('[考试]') ? c.course_name : `[考试] ${c.course_name}`,
-        classroom: c.classroom || '',
-        isExam: true,
-      };
-    });
-  }
-  const regular = ctx?.coursesByUser?.get(userId) || [];
-  return regular
-    .filter(c => courseAppliesOnDate(c, date))
-    .map(c => {
-      const slot = IMU_CLASS_SLOTS.find(s => s.index === c.slot_index);
-      return {
-        slotIndex: c.slot_index,
-        slotLabel: slot?.label || '',
-        period: slot?.period || (c.slot_index <= 2 ? 'am' : 'pm'),
-        start: slot?.start || '',
-        end: slot?.end || '',
-        courseName: c.course_name,
-        classroom: c.classroom || '',
-        isExam: false,
-      };
-    });
 }
 
 function findOverlappingCourses(dayCourses, segStart, segEnd) {

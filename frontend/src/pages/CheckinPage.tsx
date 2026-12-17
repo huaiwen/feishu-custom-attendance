@@ -4,19 +4,21 @@ import { useLiveRefresh } from '../useLiveRefresh';
 import { labelsFor } from '../terms';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  MapPin, CheckCircle2, Clock, BookOpen, ShieldCheck, AlertCircle,
+  MapPin, CheckCircle2, Clock, BookOpen, ShieldCheck, AlertCircle, QrCode,
   Armchair, CalendarOff, Sparkles, RefreshCw, Gem, Flame, Ticket, Users, ChevronRight, ChevronDown,
 } from 'lucide-react';
-import { api, acquirePosition, acquireNetworkType, formatShanghaiDateTime, formatShanghaiTime } from '../api/client';
+import { api, acquirePosition, acquireNetworkType, extractDeskTokenFromQr, scanFeishuQrCode, formatShanghaiDateTime, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData, UserWorkstation, WorkbenchNotification } from '../types';
 import { StatusTag } from '../components/StatusTag';
 import { Drawer } from '../components/Drawer';
 
 interface CheckinPageProps {
   boot: BootstrapData;
+  refreshSeq?: number;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
   onNavigate: (view: string) => void;
   onUnreadChange?: (count: number) => void;
+  onOpenDeskQr?: (token: string) => void;
 }
 
 interface TodayPayload {
@@ -42,40 +44,8 @@ interface TodayPayload {
   };
   nodes: AttendanceNode[];
   eggSummary?: {
-    unitRmb: number;
-    fullHours?: number;
-    mixedRates?: boolean;
-    rates?: Array<{ name: string; fullHours: number; unit: number }>;
-    nextWithdrawDate?: string;
-    prevMonthWithdrawal?: {
-      id: string | null;
-      month: string;
-      workStones: number;
-      bonusStones: number;
-      totalStones: number;
-      amountRmb: number;
-      status: 'none' | 'accruing' | 'available' | 'requested' | 'paid';
-      canRequest: boolean;
-      availableFrom: string;
-      requestedAt: string | null;
-      paidAt: string | null;
-    };
     today: {
-      hours: number;
-      ongoingHours: number;
-      projectedHours?: number;
-      percent?: number;
-      completedPercent?: number;
-      stage?: 'idle' | 'warming' | 'gathering' | 'full';
-      hint?: string;
-      bonusEggs?: number;
-      eggs: number;
-      tier: 'full' | 'partial' | 'none';
-      eggLabel: string;
-      eggDecimal: number;
-      rewardRmb: number;
-      punchedCount: number;
-      totalNodes: number;
+      hours: number; ongoingHours: number;
     };
     cultivation?: {
       streakDays: number;
@@ -95,18 +65,7 @@ interface TodayPayload {
     };
     month: {
       month: string;
-      from: string;
-      to: string;
       totalHours: number;
-      workEggs?: number;
-      eggs: number;
-      eggLabel: string;
-      eggDecimal: number;
-      bonusEggs?: number;
-      rewardRmb: number;
-      fullDays: number;
-      partialDays: number;
-      qualifiedDays: number;
     };
   };
   companionStats?: {
@@ -131,7 +90,7 @@ interface TodayPayload {
 
 const FOCUS_TAG_PRESETS = ['写论文', '调代码', '看文献', '做实验', '欢迎讨论', '专注勿扰'];
 
-export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: CheckinPageProps) {
+export function CheckinPage({ boot, refreshSeq = 0, onToast, onNavigate, onUnreadChange, onOpenDeskQr }: CheckinPageProps) {
   const labels = labelsFor(boot);
   const [data, setData] = useState<TodayPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -150,10 +109,12 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
   const [useCoupon, setUseCoupon] = useState(false);
   const [submittingAppeal, setSubmittingAppeal] = useState(false);
   const [savingFocus, setSavingFocus] = useState(false);
-  const [requestingWithdraw, setRequestingWithdraw] = useState(false);
   const [streakOpen, setStreakOpen] = useState(false);
   const [focusOpen, setFocusOpen] = useState(false);
   const [earlyConfirmMode, setEarlyConfirmMode] = useState<'real' | 'demo' | null>(null);
+  const [manualQrOpen, setManualQrOpen] = useState(false);
+  const [manualQrInput, setManualQrInput] = useState('');
+  const [scanningQr, setScanningQr] = useState(false);
 
   const loadId = React.useRef(0);
   const serverOffset = React.useRef(0);
@@ -182,7 +143,7 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
     }
   };
 
-  useEffect(() => { load(); }, [boot.session.userId, boot.session.role]);
+  useEffect(() => { load(); }, [boot.session.userId, boot.session.role, refreshSeq]);
 
   useLiveRefresh(() => { if (!punching && !loading && !confirmingSpotId && !submittingAppeal) void load(true); }, 30000, true);
   const successTimer = React.useRef<number | undefined>(undefined);
@@ -246,6 +207,10 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
       if (currentMinutes >= endMin) return { inWindow: false, notOpenYet: false, overdue: true };
       return { inWindow: true, notOpenYet: false, overdue: false };
     }
+    if (activeNode.adHoc) {
+      if (currentMinutes < startMin) return { inWindow: false, notOpenYet: true, overdue: false };
+      return { inWindow: true, notOpenYet: false, overdue: false };
+    }
     if (currentMinutes < startMin) return { inWindow: false, notOpenYet: true, overdue: false };
     const campusOutDeadline = endMin === 1080 ? 1110 : Math.min(1080, endMin + 120);
     if (currentMinutes > (activeNode.campusDay ? campusOutDeadline : endMin + 120)) return { inWindow: false, notOpenYet: false, overdue: true };
@@ -253,13 +218,54 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
   }, [activeNode, currentMinutes, liveClock, liveDate, data]);
 
   const willBeAbnormal = useMemo(() => {
-    if (!activeNode || activeNode.status !== 'pending' || !liveWindow.inWindow) return null;
+    if (!activeNode || activeNode.status !== 'pending' || !liveWindow.inWindow || activeNode.adHoc) return null;
     const [sh, sm] = activeNode.scheduledTime.split(':').map(Number);
     const schedMin = (sh || 0) * 60 + (sm || 0);
     if (activeNode.kind === 'in' && currentMinutes > schedMin) return '晚到';
     if (activeNode.kind === 'out' && currentMinutes < schedMin) return '提前签退';
     return null;
   }, [activeNode, currentMinutes, liveWindow.inWindow]);
+
+  const handleScanDeskQr = async () => {
+    if (!onOpenDeskQr || scanningQr) return;
+    if (boot.session.previewing) {
+      onToast('角色预览仅供查看，无法扫码打卡', 'error');
+      return;
+    }
+    if (boot.mode === 'demo') {
+      setManualQrInput('');
+      setManualQrOpen(true);
+      return;
+    }
+    setScanningQr(true);
+    try {
+      const raw = await scanFeishuQrCode();
+      const token = extractDeskTokenFromQr(raw);
+      if (!token) {
+        onToast('未能从二维码中识别到工位信息，请扫描工位桌牌上的专用二维码', 'error');
+        return;
+      }
+      onOpenDeskQr(token);
+    } catch (e: any) {
+      if (e?.message !== '已取消扫码') {
+        onToast(e?.message || '调起扫码失败，请使用飞书右上角“扫一扫”', 'error');
+      }
+    } finally {
+      setScanningQr(false);
+    }
+  };
+
+  const handleSubmitManualQr = (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = extractDeskTokenFromQr(manualQrInput);
+    if (!token) {
+      onToast('请输入有效的工位二维码链接或 Token', 'error');
+      return;
+    }
+    setManualQrOpen(false);
+    setManualQrInput('');
+    onOpenDeskQr?.(token);
+  };
 
   const executePunch = async () => {
     if (!activeNode || punching) return;
@@ -379,33 +385,14 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
         };
       }
       const res = await api<{ spotCheck: any }>(`/api/spot-checks/${encodeURIComponent(spotId)}/confirm`, payload);
-      const sc = res.spotCheck;
       const target = data?.pendingSpotChecks?.find(p => p.id === spotId)?.campusArea ? '在校' : '在位';
-      if (Number(sc?.bonusEggs || 0) > 0) {
-        onToast(`${target}确认成功，获得 +${sc.bonusEggs} ${labels.reward}`, 'success');
-      } else {
         onToast(`${target}确认已提交`, 'success');
-      }
       await load();
     } catch (e: any) {
       onToast(e.message || '抽查确认失败', 'error');
       if (e.status === 409) await load(true);
     } finally {
       setConfirmingSpotId('');
-    }
-  };
-
-  const handleRequestWithdrawal = async (month: string) => {
-    if (boot.session.previewing || requestingWithdraw) return;
-    setRequestingWithdraw(true);
-    try {
-      const res = await api<{ withdrawal: any }>('/api/withdrawals/request', { month });
-      onToast(`已提交 ${month} ${labelsFor(boot, month).reward}领取申请（${res.withdrawal.totalStones} ${labelsFor(boot, month).reward}），等待发放`, 'success');
-      await load();
-    } catch (e: any) {
-      onToast(e.message || '提交领取申请失败', 'error');
-    } finally {
-      setRequestingWithdraw(false);
     }
   };
 
@@ -506,7 +493,7 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
                     <span>签到彩蛋 · {sc.campusArea ? '在校确认' : '在位确认'}（{formatShanghaiTime(sc.expiresAt)} 前确认）</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 3 }}>
-                    {sc.locationName}{sc.workstationLabel && sc.locationId && <SeatMapLink boot={boot} locationId={sc.locationId} focusUserId={data.user.id} initialDate={sc.date}>{sc.workstationLabel}</SeatMapLink>} · {sc.campusArea ? '任选一个区域确认定位' : `请在指定${labels.site}确认定位`}，领取 +1 {labels.reward}
+                    {sc.locationName}{sc.workstationLabel && sc.locationId && <SeatMapLink boot={boot} locationId={sc.locationId} focusUserId={data.user.id} initialDate={sc.date}>{sc.workstationLabel}</SeatMapLink>} · {sc.campusArea ? '任选一个区域确认定位' : `请在指定${labels.site}确认定位`}
                   </div>
                 </div>
                 <button
@@ -516,7 +503,7 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
                   disabled={expired || boot.session.previewing || !!confirmingSpotId}
                   onClick={() => handleConfirmSpotCheck(sc.id, sc.locationId || area?.locationIds?.[0])}
                 >
-                  <Gem size={13} />{expired ? '已超时' : confirmingSpotId === sc.id ? '定位确认中…' : sc.campusArea ? '确认在校 · 领彩蛋' : '确认在位 · 领彩蛋'}
+                  <Gem size={13} />{expired ? '已超时' : confirmingSpotId === sc.id ? '定位确认中…' : sc.campusArea ? '确认在校' : '确认在位'}
                 </button>
               </div>
               );
@@ -626,7 +613,7 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
             <div>
               <div style={{ fontWeight: 600, fontSize: 15 }}>{data.schedule.sourceLabel || '今日未安排排班时段'}</div>
               <p style={{ fontSize: 13, color: 'var(--ink-secondary)', marginTop: 4 }}>
-                 {needsSetup ? '暂未加入考勤组，请联系组织管理员确认分组、工位和排班。' : '今日无排班。可在“更多”中查看本周排班。'}
+                 {needsSetup ? '暂未加入考勤组，但你也可以直接扫描空闲工位二维码在岗打卡；如需固定分组与排班请联系组织管理员。' : '今日无排班，来现场空工位扫码同样可以计时打卡并按基地标准计发奖励。'}
               </p>
             </div>
           </>
@@ -728,8 +715,11 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
               ) : activeNode.record ? (
                 <>
                   <StatusTag status={activeNode.record.status} />
+                  {activeNode.adHoc && <> · 自由扫码</>}
                   {activeNode.record.distance !== null && <> · 距{labels.site} {activeNode.record.distance}m</>}
                 </>
+              ) : activeNode.adHoc ? (
+                <>自由扫码在岗中（离开时点上方按钮或再扫桌牌即可签退）</>
               ) : liveWindow.notOpenYet ? (
                 <>暂未到时间（签到可提前 1 小时开放）</>
               ) : activeNode.status === 'missing' || liveWindow.overdue ? (
@@ -767,6 +757,22 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
           </>
         ) : null}
 
+        {/* Desk QR Scan Check-in Action (Works for unbound desks, shared seats, and unscheduled days) */}
+        {!data.user.exemptAttendance && onOpenDeskQr && (
+          <div style={{ display: 'flex', justifyContent: 'center', width: '100%', marginTop: 2 }}>
+            <button
+              type="button"
+              className="ud-btn sm"
+              disabled={scanningQr || punching || boot.session.previewing}
+              onClick={handleScanDeskQr}
+              style={{ borderColor: 'var(--lark-blue-border)', color: 'var(--lark-blue)', background: 'var(--lark-blue-tint)' }}
+            >
+              <QrCode size={14} />
+              {scanningQr ? '正在调起扫码…' : '扫工位二维码打卡（空座认领 / 无排班可用）'}
+            </button>
+          </div>
+        )}
+
         {/* Compact Integrated 4-Node Strip inside Hero Card */}
         {data.nodes.length > 0 && (
           <div className="checkin-node-strip">
@@ -787,7 +793,7 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
                   onClick={() => { window.clearTimeout(successTimer.current); setSelectedNodeKey(node.key); }}
                 >
                   <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
-                    {node.scheduledTime} {node.kind === 'in' ? '签' : '退'}
+                    {node.adHoc ? (node.kind === 'in' ? '扫码签' : '扫码退') : `${node.scheduledTime} ${node.kind === 'in' ? '签' : '退'}`}
                   </span>
                   <span style={{ fontSize: 11, color: node.record ? (node.record.status === 'late' || node.record.status === 'early' ? 'var(--amber-ink)' : 'var(--green-ink)') : node.status === 'missing' ? 'var(--red-ink)' : 'var(--ink-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
                     {node.record
@@ -807,120 +813,16 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
         )}
       </div>
 
-      {/* Slim Monthly Spirit Stone Card (Zero money mentions) */}
-      {data.eggSummary && !needsSetup && !data.user.exemptAttendance && (() => {
-        const td = data.eggSummary.today;
-        const target = data.eggSummary.fullHours ?? 8;
-        const pct = td.percent ?? Math.min(100, Math.round((td.hours / target) * 100));
-        const compPct = td.completedPercent ?? Math.min(100, Math.round((td.hours / target) * 100));
-        const radius = 23;
-        const circ = 2 * Math.PI * radius;
-        const ringColor = pct >= 100 ? 'var(--green)' : td.stage === 'gathering' ? '#7f3bf5' : 'var(--lark-blue)';
-        return (
-          <div className="ud-card" data-tour="spirit-ledger">
-            <div className="ud-card-body" style={{ padding: '14px 16px', display: 'grid', gap: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--ink-secondary)' }}>
-                    <Gem size={14} color="var(--purple-ink)" />
-                    <span>本月{labels.reward}（{data.eggSummary.month.month}）</span>
-                    {(data.eggSummary.month.bonusEggs || 0) > 0 && (
-                      <span className="ud-tag amber" style={{ fontSize: 10, padding: '1px 6px' }}>含彩蛋+{data.eggSummary.month.bonusEggs}</span>
-                    )}
-                  </div>
-                  <div className="tabular" style={{ fontSize: 28, fontWeight: 700, color: 'var(--purple-ink)', lineHeight: 1.2, marginTop: 4, display: 'flex', alignItems: 'baseline', gap: 5 }}>
-                    <span>{data.eggSummary.month.eggLabel}</span>
-                    <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-secondary)' }}>{labels.reward}</span>
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-tertiary)', marginTop: 3 }}>
-                    今日已锁定 <strong className="tabular" style={{ color: 'var(--ink-primary)' }}>{td.hours}h</strong>
-                    {td.ongoingHours > 0 ? `（+${td.ongoingHours}h 进行中）` : ''}
-                    {!data.eggSummary.mixedRates && !!data.eggSummary.rates?.length &&
-                      <> · 满 {target} 小时得 {data.eggSummary.unitRmb} {labels.reward}</>}
-                  </div>
-                </div>
-
-                {/* Compact Spirit Stone Charging Ring */}
-                <div style={{ position: 'relative', width: 58, height: 58, flexShrink: 0 }}>
-                  <svg width="58" height="58" viewBox="0 0 58 58" style={{ transform: 'rotate(-90deg)' }}>
-                    <circle cx="29" cy="29" r={radius} fill="none" stroke="var(--border-subtle)" strokeWidth="5.5" />
-                    {pct > compPct && (
-                      <circle
-                        cx="29" cy="29" r={radius} fill="none"
-                        stroke={ringColor} strokeOpacity="0.28" strokeWidth="5.5" strokeLinecap="round"
-                        strokeDasharray={circ}
-                        strokeDashoffset={circ * (1 - pct / 100)}
-                      />
-                    )}
-                    <circle
-                      cx="29" cy="29" r={radius} fill="none"
-                      stroke={ringColor} strokeWidth="5.5" strokeLinecap="round"
-                      strokeDasharray={circ}
-                      strokeDashoffset={circ * (1 - compPct / 100)}
-                      style={{ transition: 'stroke-dashoffset 0.35s ease' }}
-                    />
-                  </svg>
-                  <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                    <Gem size={12} color={ringColor} />
-                    <span className="tabular" style={{ fontSize: 10, fontWeight: 700, color: 'var(--ink-primary)', lineHeight: 1.1 }}>{pct}%</span>
-                  </div>
-                </div>
-              </div>
-
-              {data.eggSummary.mixedRates && <div className="site-rate-list">
-                {data.eggSummary.rates?.map((r,i) =>
-                  <span key={i}>{r.name} · 满 {r.fullHours} 小时得 {r.unit} {labels.reward}</span>)}
-              </div>}
-              <div style={{ fontSize: 12, fontWeight: 500, color: td.stage === 'full' ? 'var(--green-ink)' : 'var(--purple-ink)', background: 'var(--bg-sidebar)', padding: '8px 10px', borderRadius: 8 }}>
-                {td.hint || `超过 2 小时按比例计发${labels.reward}，下月初可领取`}
-              </div>
-
-              {/* Previous Month Cash-Out Banner (only shown when prev month has balance) */}
-              {data.eggSummary.prevMonthWithdrawal && data.eggSummary.prevMonthWithdrawal.totalStones > 0 && (() => {
-                const pw = data.eggSummary.prevMonthWithdrawal;
-                return (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', padding: '9px 11px', borderRadius: 8, background: pw.status === 'paid' ? 'var(--green-bg)' : 'var(--blue-bg)' }}>
-                    <div style={{ fontSize: 12 }}>
-                      <strong style={{ color: pw.status === 'paid' ? 'var(--green-ink)' : 'var(--lark-blue)' }}>
-                        上月 {pw.totalStones} {labelsFor(boot, pw.month).reward}
-                      </strong>
-                      <span style={{ color: 'var(--ink-secondary)', marginLeft: 6 }}>
-                        {pw.status === 'paid' ? '已发放' : pw.status === 'requested' ? '领取申请已提交' : '可申请领取'}
-                      </span>
-                    </div>
-                    {pw.canRequest ? (
-                      <button
-                        type="button"
-                        className="ud-btn primary sm"
-                        disabled={requestingWithdraw || boot.session.previewing}
-                        onClick={() => handleRequestWithdrawal(pw.month)}
-                      >
-                        {requestingWithdraw ? '提交中…' : '申请领取'}
-                      </button>
-                    ) : (
-                      <span className={`ud-tag ${pw.status === 'paid' ? 'green' : 'blue'}`}>
-                        {pw.status === 'paid' ? '已发放' : '待发放'}
-                      </span>
-                    )}
-                  </div>
-                );
-              })()}
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                <span>下月初（{data.eggSummary.nextWithdrawDate || '次月1日'}）可领取</span>
-                <button
-                  type="button"
-                  className="ud-btn text sm"
-                  style={{ height: 22, padding: '0 4px', fontSize: 12 }}
-                  onClick={() => onNavigate('reports')}
-                >
-                  月历明细 <ChevronRight size={13} />
-                </button>
-              </div>
+      {data.eggSummary && !needsSetup && !data.user.exemptAttendance && (
+        <div className="ud-card" data-tour="hours-ledger">
+          <div className="ud-card-body" style={{ display:'flex',alignItems:'center',justifyContent:'space-between',gap:8 }}>
+            <div>今日工时 <strong>{data.eggSummary.today.hours} h</strong>
+              <div className="ud-field-hint">本月累计 {data.eggSummary.month.totalHours} h</div>
             </div>
+            <button type="button" className="ud-btn text sm" onClick={()=>onNavigate('reports')}>月历明细 <ChevronRight size={13}/></button>
           </div>
-        );
-      })()}
+        </div>
+      )}
 
       {/* Ultra-Clean Companion & Collapsible Focus Status Row */}
       {data.companionStats && !data.user.exemptAttendance && (
@@ -979,8 +881,6 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
         </div>
       )}
 
-      {/* Quick Utility Shortcuts */}
-      <div style={{ display: 'grid', gridTemplateColumns: (boot.session.role !== 'user' || !!boot.session.managedLocationIds?.length) ? 'repeat(2, minmax(0, 1fr))' : '1fr', gap: 10 }}>
         {(boot.session.role !== 'user' || !!boot.session.managedLocationIds?.length) && (
           <button
             type="button"
@@ -997,22 +897,6 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
             </div>
           </button>
         )}
-
-        <button
-          type="button"
-          className="ud-card"
-          style={{ padding: '12px 14px', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 10 }}
-          onClick={() => onNavigate('courses')}
-        >
-          <div style={{ width: 34, height: 34, borderRadius: 8, background: 'var(--teal-bg)', color: 'var(--teal-ink)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
-            <BookOpen size={18} />
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>{data.user.exemptAttendance && boot.session.role === 'org_admin' ? '课表变更审批' : '我的课表标记'}</div>
-            <div style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{data.user.exemptAttendance && boot.session.role === 'org_admin' ? '查看与审批成员课表调整' : '标记上课中自动免签'}</div>
-          </div>
-        </button>
-      </div>
 
       {/* In-app Early Checkout Confirmation Drawer (replaces blocking window.confirm) */}
       <Drawer
@@ -1104,6 +988,36 @@ export function CheckinPage({ boot, onToast, onNavigate, onUnreadChange }: Check
               required
             />
             <span className="ud-field-hint">无需上传照片（满足涉密/政府办公场所规定），提交后飞书卡片自动通知组长/管理员。</span>
+          </div>
+        </form>
+      </Drawer>
+
+      <Drawer
+        open={manualQrOpen}
+        title="模拟扫描工位二维码"
+        subtitle="本地演示模式下可输入工位二维码链接或 Token；正式环境直接用飞书“扫一扫”即可"
+        onClose={() => setManualQrOpen(false)}
+        footer={
+          <>
+            <button type="button" className="ud-btn" onClick={() => setManualQrOpen(false)}>取消</button>
+            <button type="submit" form="manual-qr-form" className="ud-btn primary" disabled={!manualQrInput.trim()}>
+              识别工位
+            </button>
+          </>
+        }
+      >
+        <form id="manual-qr-form" onSubmit={handleSubmitManualQr}>
+          <div className="ud-field">
+            <label className="ud-field-label">工位二维码链接或 Token</label>
+            <input
+              type="text"
+              className="ud-input"
+              placeholder="粘贴 #desk=... 链接或工位 Token"
+              value={manualQrInput}
+              onChange={e => setManualQrInput(e.target.value)}
+              required
+            />
+            <span className="ud-field-hint">提示：管理员可在「{labels.site}与工位 → 配置工位 → 工位二维码 / 打印桌牌」中查看并测试任意工位二维码。</span>
           </div>
         </form>
       </Drawer>

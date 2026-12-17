@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS workstations (
   capacity INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   note TEXT NOT NULL DEFAULT '',
+  qr_token TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,

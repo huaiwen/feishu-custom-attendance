@@ -2,7 +2,7 @@ import { useLiveRefresh } from './useLiveRefresh';
 import { labelsFor } from './terms';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  LayoutDashboard, MapPin, Armchair, BookOpen, CalendarDays, Users,
+  LayoutDashboard, MapPin, Armchair, CalendarDays, Users,
   ClipboardCheck, BarChart3, CalendarPlus, Settings, MoreHorizontal, LogOut, CheckCircle2, HelpCircle, Bell, X,
 } from 'lucide-react';
 import {
@@ -12,7 +12,6 @@ import {
 import type { BootstrapData } from './types';
 import { CheckinPage } from './pages/CheckinPage';
 import { WorkstationsPage } from './pages/WorkstationsPage';
-import { CoursesPage } from './pages/CoursesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { UsersPage } from './pages/UsersPage';
 import { SchedulesPage } from './pages/SchedulesPage';
@@ -23,9 +22,10 @@ import { WorkflowsPage } from './pages/WorkflowsPage';
 import { IntegrationPage } from './pages/IntegrationPage';
 import { OnboardingTour, getTourStorageKey } from './components/OnboardingTour';
 import { NotificationDrawer } from './components/NotificationDrawer';
+import { DeskQrDrawer } from './components/DeskQrDrawer';
 
 type ViewKey =
-  | 'dashboard' | 'checkin' | 'workstations' | 'courses'
+  | 'dashboard' | 'checkin' | 'workstations'
   | 'schedules' | 'users' | 'locations' | 'corrections'
   | 'reports' | 'requests' | 'integration';
 
@@ -40,7 +40,6 @@ interface NavMeta {
 
 const NAV_ITEMS: NavMeta[] = [
   { key: 'checkin', label: '今日签到', mobileLabel: '签到', icon: CheckCircle2, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
-  { key: 'courses', label: '我的课表', mobileLabel: '课表', icon: BookOpen, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'requests', label: '请假与加班', mobileLabel: '申请', icon: CalendarPlus, group: 'personal', roles: ['user', 'group_admin', 'org_admin'] },
   { key: 'dashboard', label: '实时看板', mobileLabel: '看板', icon: LayoutDashboard, group: 'manage', roles: ['group_admin', 'org_admin'] },
   { key: 'workstations', label: '工位图', mobileLabel: '工位', icon: Armchair, group: 'manage', roles: ['group_admin', 'org_admin'] },
@@ -81,6 +80,8 @@ export function App() {
   const closeWinTimerRef = React.useRef<number | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [deskQrToken, setDeskQrToken] = useState<string | null>(null);
+  const [checkinRefreshSeq, setCheckinRefreshSeq] = useState(0);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [readRevision, setReadRevision] = useState(0);
   const [toastState, setToastState] = useState<{ msg: string; type: 'info' | 'success' | 'error' } | null>(null);
@@ -140,6 +141,13 @@ export function App() {
       const rawHash = location.hash.slice(1);
       if (rawHash.startsWith('punch=')) {
         runQuickPunch(rawHash.slice(6), data);
+        return;
+      }
+      if (rawHash.startsWith('desk=')) {
+        const tk = decodeURIComponent(rawHash.slice(5)).trim();
+        setView('checkin');
+        if (tk) setDeskQrToken(tk);
+        if (location.hash !== '#checkin') history.replaceState(null, '', '#checkin');
         return;
       }
       if (rawHash.startsWith('spotcheck=')) {
@@ -252,6 +260,13 @@ export function App() {
         runQuickPunch(raw.slice(6), boot);
         return;
       }
+      if (raw.startsWith('desk=')) {
+        const tk = decodeURIComponent(raw.slice(5)).trim();
+        setView('checkin');
+        if (tk) setDeskQrToken(tk);
+        if (location.hash !== '#checkin') history.replaceState(null, '', '#checkin');
+        return;
+      }
       if (raw.startsWith('spotcheck=')) {
         setView('checkin');
         return;
@@ -297,7 +312,7 @@ export function App() {
   }, 90000);
   const closeOverlays = () => {
     clearAutoCloseTimer();
-    setTourOpen(false); setNotifOpen(false); setMoreOpen(false);
+    setTourOpen(false); setNotifOpen(false); setMoreOpen(false); setDeskQrToken(null);
     setToastState(null); setQuickPunchState(null);
   };
   const handleSwitchPreview = async (val: string) => {
@@ -397,8 +412,8 @@ export function App() {
     : hasManagedLocations
       ? ['checkin', 'workstations', 'locations', 'reports']
       : boot.integration.workflowsEnabled
-        ? ['checkin', 'courses', 'reports', 'requests']
-        : ['checkin', 'courses', 'reports', 'corrections'];
+        ? ['checkin', 'schedules', 'reports', 'requests']
+        : ['checkin', 'schedules', 'reports', 'corrections'];
   const mobilePrimary = mobilePrimaryKeys.map(k => visibleNav.find(n => n.key === k)).filter(Boolean) as NavMeta[];
   const mobileMore = visibleNav.filter(n => !mobilePrimaryKeys.includes(n.key));
 
@@ -419,7 +434,7 @@ export function App() {
         </div>
 
         <nav className="lark-nav">
-          <div className="lark-nav-group-title">个人签到与课表</div>
+          <div className="lark-nav-group-title">个人签到</div>
           {visibleNav.filter(n => n.group === 'personal').map(item => {
             const Icon = item.icon;
             return (
@@ -536,13 +551,14 @@ export function App() {
           {activeView === 'checkin' && (
             <CheckinPage
               boot={boot}
+              refreshSeq={checkinRefreshSeq}
               onToast={showToast}
               onNavigate={navigate}
               onUnreadChange={setUnreadNotifs}
+              onOpenDeskQr={token => setDeskQrToken(token)}
             />
           )}
           {activeView === 'workstations' && <WorkstationsPage boot={boot} onToast={showToast} onNavigate={navigate} />}
-          {activeView === 'courses' && <CoursesPage boot={boot} onToast={showToast} />}
           {activeView === 'dashboard' && (
             <DashboardPage
               readRevision={readRevision}
@@ -555,7 +571,7 @@ export function App() {
           )}
           {activeView === 'users' && <UsersPage boot={boot} onToast={showToast} />}
           {activeView === 'schedules' && <SchedulesPage boot={boot} onToast={showToast} />}
-          {activeView === 'locations' && <LocationsPage boot={boot} onToast={showToast} />}
+          {activeView === 'locations' && <LocationsPage boot={boot} onToast={showToast} onSimulateDeskQr={token => setDeskQrToken(token)} />}
           {activeView === 'corrections' && <CorrectionsPage key={routeHash} showSpots={routeHash === '#corrections/spots'} onAppeal={() => navigate('reports/appeal')} boot={boot} onToast={showToast} />}
           {activeView === 'reports' && <ReportsPage key={routeHash} boot={boot} onToast={showToast} />}
           {activeView === 'requests' && <WorkflowsPage boot={boot} onToast={showToast} />}
@@ -655,6 +671,15 @@ export function App() {
         onClose={() => setNotifOpen(false)}
         onNavigate={navigate}
         onUnreadChange={setUnreadNotifs}
+        onToast={showToast}
+      />
+
+      <DeskQrDrawer
+        boot={boot}
+        token={deskQrToken}
+        onClose={() => setDeskQrToken(null)}
+        onPunched={() => setCheckinRefreshSeq(n => n + 1)}
+        onNavigate={navigate}
         onToast={showToast}
       />
 

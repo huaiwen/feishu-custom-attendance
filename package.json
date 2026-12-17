@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "签到小助手 v2.0：飞书多基地工位排班、室内GPS签到、课表联动免签、在位抽查、网络出口核验与灵石激励结算",
+  "description": "签到小助手、我的课表与我的工资，飞书实验室应用",
   "engines": {
     "node": ">=24"
   },
@@ -12,7 +12,13 @@
     "dev": "node --env-file-if-exists=.env --watch server.mjs",
     "build": "npm --prefix frontend run build",
     "dev:web": "npm --prefix frontend run dev",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "start:timetable": "node --env-file=.env.timetable apps/timetable/server.mjs",
+    "demo:timetable": "node apps/timetable/server.mjs",
+    "build:timetable": "npm --prefix frontend run build:timetable",
+    "start:payroll": "node --env-file=.env.payroll apps/payroll/server.mjs",
+    "demo:payroll": "node apps/payroll/server.mjs",
+    "build:payroll": "npm --prefix frontend run build:payroll"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "1.76.0"

@@ -276,7 +276,7 @@ export function buildSpotCheckCard(config, sc, { site = '基地', reward = '灵�
     missed: ['已截止', 'orange', `截止 ${deadline} 未确认。如有异议，请联系分组负责人。`],
     voided: ['已复核', 'orange', '经负责人复核，本时段工时已作废。'],
     excused: ['已复核', 'green', '负责人已标记合理，本时段工时保留，无需再确认。'],
-    pending: [label + '确认', 'purple', `请在 ${deadline} 前${sc.location_id ? '' : '任选一个允许区域'}确认定位，通过后领取 +${SPOT_CHECK_BONUS_EGGS} ${reward}。`],
+    pending: [label + '确认', 'purple', `请在 ${deadline} 前${sc.location_id ? '' : '任选一个允许区域'}确认定位，通过后记入抽查奖励。`],
   };
   const [state, template, text] = statuses[sc.status] || ['已结束', 'grey', '本次抽查已结束。'];
   const title = `✨ 签到彩蛋 · ${state}`;
@@ -285,7 +285,7 @@ export function buildSpotCheckCard(config, sc, { site = '基地', reward = '灵�
     `${sc.workstation_label ? site + '工位' : '核验区域'}：${sc.location_name}${sc.workstation_label ? `（${sc.workstation_label}）` : ''}`,
     text,
   ];
-  if (Number(sc.bonus_eggs) > 0) lines.push(`🎁 已获得 +${Number(sc.bonus_eggs)} ${reward}`);
+  if (Number(sc.bonus_eggs) > 0) lines.push('抽查奖励已记录');
 
   const targetUrl = `${config.baseUrl}/#spotcheck=${encodeURIComponent(sc.id)}`;
   return {
@@ -562,7 +562,7 @@ export async function triggerSpotCheck(db, { config, sendCard, actor = null, use
     randomUUID(),
     user.id,
     `✨ 签到彩蛋 · ${checkLabel}确认`,
-    `${row.workstation_label ? displayTerms(db, date).site + '工位' : '核验区域'}：${row.location_name}${row.workstation_label ? `（${row.workstation_label}）` : ''}\n请在 ${deadlineText} 前完成${checkLabel}确认，通过即可领取 +${SPOT_CHECK_BONUS_EGGS} ${displayTerms(db, date).reward}彩蛋。`,
+    `${row.workstation_label ? displayTerms(db, date).site + '工位' : '核验区域'}：${row.location_name}${row.workstation_label ? `（${row.workstation_label}）` : ''}\n请在 ${deadlineText} 前完成${checkLabel}确认，通过后记入抽查奖励。`,
     `立即确认${checkLabel}`,
     actor?.name || '系统随机抽查',
     `spot_check:${id}`,

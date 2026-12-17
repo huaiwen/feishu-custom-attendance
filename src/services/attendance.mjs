@@ -19,18 +19,6 @@ export function formatEggCount(val) {
   return String(Number(n.toFixed(2)));
 }
 
-export function getPreviousMonthStr(yyyyMm) {
-  const [y, m] = yyyyMm.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 2, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
-export function getNextMonthStartStr(yyyyMm) {
-  const [y, m] = yyyyMm.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
-}
-
 export function effectiveHoursToEggStats(effectiveHours, dailyMaxStones = EGG_UNIT_RMB, fullHours = EGG_FULL_HOURS) {
   const hrs = Math.max(0, Number(effectiveHours) || 0);
   const stones = Math.round(((hrs / fullHours) * dailyMaxStones) * 100) / 100;
@@ -360,16 +348,12 @@ export function buildUserEggSummary(db, user, now = new Date(), { awardCoupons =
   const trust = computeUserTrustProfile(db, user.id, now);
 
   const currentMonth = today.slice(0, 7);
-  const prevMonth = getPreviousMonthStr(currentMonth);
-  const prevMonthSettlement = computeUserMonthSettlement(db, user, prevMonth, now);
 
   return {
     unitRmb: unit,
     fullHours,
     rates: todayRates,
     mixedRates,
-    nextWithdrawDate: getNextMonthStartStr(currentMonth),
-    prevMonthWithdrawal: prevMonthSettlement,
     today: {
       ...todayStats,
       bonusEggs: todayBonusEggs,
@@ -409,188 +393,6 @@ export function buildUserEggSummary(db, user, now = new Date(), { awardCoupons =
       daily: daily.reverse(),
     },
   };
-}
-
-export function computeUserMonthSettlement(db, user, monthStr, now = new Date()) {
-  const today = clockParts(now).date;
-  const currentMonth = today.slice(0, 7);
-  const [year, month] = monthStr.split('-').map(Number);
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const from = `${monthStr}-01`;
-  const to = `${monthStr}-${String(lastDay).padStart(2, '0')}`;
-  const dates = enumerateDates(from, to);
-
-  const ctx = loadScheduleContext(db, [user.id], from, to);
-  const { recordsMap, correctionsMap } = loadRecordsAndCorrections(db, [user.id], from, to);
-  const voidedSegs = getVoidedSegmentKeys(db, [user.id], from, to);
-  let workRaw = 0;
-  for (const d of dates) {
-    const sched = resolveUserDaySchedule(user, d, ctx);
-    const nodes = evaluateUserDayNodes(user, sched, recordsMap, correctionsMap, now);
-    workRaw += computeDayEggStats(nodes, { date: d, now, voidedSegs }).rewardRmbRaw;
-  }
-  const bonusRow = db.prepare(`
-    SELECT COALESCE(SUM(bonus_eggs), 0) AS total
-    FROM spot_checks
-    WHERE user_id = ? AND date >= ? AND date <= ? AND status IN ('passed', 'excused')
-  `).get(user.id, from, to);
-
-  const workStones = Math.round(workRaw * 100) / 100;
-  const bonusStones = Math.round(Number(bonusRow?.total || 0) * 100) / 100;
-  const totalStones = Math.round((workStones + bonusStones) * 100) / 100;
-
-  const existing = db.prepare('SELECT * FROM spirit_withdrawals WHERE user_id = ? AND month = ?').get(user.id, monthStr);
-  const isCompletedMonth = monthStr < currentMonth;
-  let status = 'none';
-  if (existing) {
-    status = existing.status; // requested | paid
-  } else if (isCompletedMonth && totalStones > 0) {
-    status = 'available';
-  } else if (!isCompletedMonth && totalStones > 0) {
-    status = 'accruing';
-  }
-
-  const paid = existing?.status === 'paid';
-  return {
-    id: existing?.id || null,
-    month: monthStr,
-    workStones: paid ? Number(existing.work_stones) : workStones,
-    bonusStones: paid ? Number(existing.bonus_stones) : bonusStones,
-    totalStones: paid ? Number(existing.total_stones) : totalStones,
-    amountRmb: paid ? Number(existing.amount_rmb) : totalStones,
-    calculatedStones: totalStones,
-    difference: existing ? Math.round((totalStones - existing.total_stones) * 100) / 100 : 0,
-    status,
-    canRequest: isCompletedMonth && !existing && totalStones > 0,
-    availableFrom: getNextMonthStartStr(monthStr),
-    requestedAt: existing?.requested_at || null,
-    paidAt: existing?.paid_at || null,
-    note: existing?.note || '',
-  };
-}
-
-export function requestMonthlyWithdrawal(db, user, monthStr, now = new Date()) {
-  const month = cleanText(monthStr, '领取月份', 10, true);
-  assert(/^\d{4}-(0[1-9]|1[0-2])$/.test(month), '月份格式须为 YYYY-MM');
-  const yr = Number(month.slice(0, 4));
-  assert(yr >= 2020 && yr <= 2100, '领取年份超出有效范围');
-  const today = clockParts(now).date;
-  const { reward } = displayTerms(db, month);
-  const currentMonth = today.slice(0, 7);
-  assert(month < currentMonth, `${month} 尚未结束，请于下月初（${getNextMonthStartStr(month)}）起申请领取${reward}`, 409);
-
-  return withTransaction(db, () => {
-    const existing = db.prepare('SELECT * FROM spirit_withdrawals WHERE user_id = ? AND month = ?').get(user.id, month);
-    if (existing) {
-      return computeUserMonthSettlement(db, user, month, now);
-    }
-    const calc = computeUserMonthSettlement(db, user, month, now);
-    assert(calc.totalStones > 0, `${month} 没有可领取的${reward}余额`, 409);
-
-    const id = randomUUID();
-    const ts = now.toISOString();
-    db.prepare(`
-      INSERT INTO spirit_withdrawals(
-        id, user_id, month, work_stones, bonus_stones, total_stones, amount_rmb,
-        status, note, requested_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', '', ?, ?)
-    `).run(id, user.id, month, calc.workStones, calc.bonusStones, calc.totalStones, calc.totalStones, ts, ts);
-
-    writeAuditLog(db, {
-      actorId: user.id,
-      actorName: user.name,
-      action: 'withdrawal.request',
-      targetType: 'spirit_withdrawal',
-      targetId: id,
-      summary: `${user.name} 申请领取 ${month} ${reward}：${calc.totalStones} ${reward}`,
-    });
-
-    return computeUserMonthSettlement(db, user, month, now);
-  });
-}
-
-export function markWithdrawalPaid(db, actor, { userId, month, note = '', expectedAmount }, now = new Date()) {
-  const uid = cleanText(userId, '成员', 100, true);
-  const m = cleanText(month, '结算月份', 10, true);
-  assert(/^\d{4}-(0[1-9]|1[0-2])$/.test(m), '月份格式须为 YYYY-MM');
-  const yr = Number(m.slice(0, 4));
-  assert(yr >= 2020 && yr <= 2100, '结算年份超出有效范围');
-  const currentMonth = clockParts(now).date.slice(0, 7);
-  const { reward } = displayTerms(db, m);
-  assert(m < currentMonth, `${m} 尚未结束，请于下月初（${getNextMonthStartStr(m)}）起结算发放`, 409);
-  const cleanNote = cleanText(note, '发放备注', 200);
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
-  assert(Boolean(user), '成员不存在', 404);
-
-  return withTransaction(db, () => {
-    const ts = now.toISOString();
-    const existing = db.prepare('SELECT * FROM spirit_withdrawals WHERE user_id = ? AND month = ?').get(uid, m);
-    assert(existing?.status !== 'paid', '该月已发放，不能重复标记', 409);
-    const calc = computeUserMonthSettlement(db, user, m, now);
-    const amount = calc.totalStones;
-    assert(amount > 0, `${user.name} 在 ${m} 无可发放${reward}`, 409);
-    const confirmed = expectedAmount === undefined ? existing?.total_stones : expectedAmount;
-    assert(confirmed === undefined || confirmed === amount, `应发金额已变化，当前应发 ${amount} ${reward}，请刷新后重新核对`, 409);
-    let targetId;
-    if (existing) {
-      targetId = existing.id;
-      const upd = db.prepare(`
-        UPDATE spirit_withdrawals SET status = 'paid', paid_by = ?, paid_at = ?, note = ?, updated_at = ?,
-          work_stones = ?, bonus_stones = ?, total_stones = ?, amount_rmb = ?
-        WHERE id = ? AND status = 'requested'
-      `).run(actor.userId || null, ts, cleanNote || existing.note, ts,
-        calc.workStones, calc.bonusStones, amount, amount, existing.id);
-      assert(upd.changes === 1, '该月领取状态已变化，请刷新后重试', 409);
-    } else {
-      targetId = randomUUID();
-      db.prepare(`
-        INSERT INTO spirit_withdrawals(
-          id, user_id, month, work_stones, bonus_stones, total_stones, amount_rmb,
-          status, note, requested_at, paid_by, paid_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?)
-      `).run(targetId, uid, m, calc.workStones, calc.bonusStones, calc.totalStones, calc.totalStones, cleanNote, ts, actor.userId || null, ts, ts);
-    }
-
-    writeAuditLog(db, {
-      actorId: actor.userId,
-      actorName: actor.name,
-      action: 'withdrawal.paid',
-      targetType: 'spirit_withdrawal',
-      targetId,
-      summary: `标记已发放 ${user.name} ${m} ${reward}领取：${amount} ${reward}`,
-      detail: { requestedStones: existing?.total_stones ?? null, paidStones: amount, difference: calc.difference },
-    });
-
-    return computeUserMonthSettlement(db, user, m, now);
-  });
-}
-
-export function listMonthWithdrawals(db, userIds, monthStr) {
-  if (!userIds.length || !/^\d{4}-\d{2}$/.test(monthStr || '')) return {};
-  const placeholders = userIds.map(() => '?').join(',');
-  const rows = db.prepare(`
-    SELECT w.*, p.name AS paid_by_name
-    FROM spirit_withdrawals w
-    LEFT JOIN users p ON p.id = w.paid_by
-    WHERE w.user_id IN (${placeholders}) AND w.month = ?
-  `).all(...userIds, monthStr);
-  const map = {};
-  for (const r of rows) {
-    map[r.user_id] = {
-      id: r.id,
-      month: r.month,
-      workStones: Number(r.work_stones),
-      bonusStones: Number(r.bonus_stones),
-      totalStones: Number(r.total_stones),
-      amountRmb: Number(r.amount_rmb),
-      status: r.status,
-      note: r.note || '',
-      requestedAt: r.requested_at,
-      paidAt: r.paid_at,
-      paidByName: r.paid_by_name || '',
-    };
-  }
-  return map;
 }
 
 export function latestPunch(nodes) {
@@ -798,7 +600,6 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
   const sumBonusEggs = Math.round(bonuses.reduce((sum,b) => sum + b.total, 0) * 100) / 100;
   const sumEggs = Math.round((sumWorkEggs + sumBonusEggs) * 100) / 100;
   const sumRewardRmb = sumEggs;
-  const withdrawal = computeUserMonthSettlement(db, user, targetMonth, now);
 
   return {
     month: targetMonth,
@@ -813,7 +614,6 @@ export function buildUserMonthlyCalendar(db, user, monthStr, now = new Date()) {
       departmentPath: user.department_path || '',
       exemptAttendance: isEffectivelyExempt(user, ctx.groupsById),
     },
-    withdrawal,
     summary: {
       unitRmb: displayUnitRmb,
       fullHourTargets: [...new Set(days.flatMap(day => day.fullHourTargets))].sort((a,b) => a-b),
@@ -887,6 +687,10 @@ export function nodeWindowState(date, segment, kind, now = new Date()) {
     if (clock.minutes >= end) return { inWindow: false, overdue: true, notOpenYet: false };
     return { inWindow: true, overdue: false, notOpenYet: false };
   }
+  if (segment.adHoc) {
+    if (clock.minutes < start) return { inWindow: false, overdue: false, notOpenYet: true };
+    return { inWindow: true, overdue: false, notOpenYet: false };
+  }
   if (clock.minutes < start) return { inWindow: false, overdue: false, notOpenYet: true };
   // 校内日班：若班次正好 18:00 结束，留 30 分钟签退缓冲（至 18:30）避免 60 秒断崖；其余班次维持日间 18:00 截止
   const campusOutDeadline = end === DAY_END ? DAY_END + 30 : Math.min(DAY_END, end + 120);
@@ -903,15 +707,25 @@ export function evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsM
     const first = pair.in || pair.out;
     const current = segments.get(index);
     const sameShift = current?.start === first.scheduled_start && current?.end === first.scheduled_end;
+    const isDeskQr = first.source === 'desk_qr';
+    const isAdHocQr = first.source === 'desk_qr_adhoc';
+    const keepCampus = Boolean(sameShift && current.campusArea && !isDeskQr && !isAdHocQr);
     segments.set(index, {
       ...(sameShift ? current : {}),
-      segmentIndex: index, start: first.scheduled_start, end: first.scheduled_end,
-      locationId: sameShift && current.campusArea ? current.locationId : first.location_id,
-      locationName: sameShift && current.campusArea ? current.locationName : first.location_name,
-      locationShortName: sameShift && current.campusArea ? current.locationShortName :
+      segmentIndex: index,
+      start: first.scheduled_start,
+      end: first.scheduled_end,
+      locationMode: isDeskQr || isAdHocQr ? 'fixed' : (sameShift ? current.locationMode : 'fixed'),
+      campusArea: keepCampus,
+      locationId: keepCampus ? current.locationId : first.location_id,
+      locationName: keepCampus ? current.locationName : first.location_name,
+      locationShortName: keepCampus ? current.locationShortName :
         current?.locationId === first.location_id ? current.locationShortName : first.location_name,
       workstationLabel: first.workstation_label,
-      fullHours: first.saved_full_hours, eggUnitRmb: first.saved_rate, historicalOnly: !sameShift,
+      fullHours: first.saved_full_hours,
+      eggUnitRmb: first.saved_rate,
+      adHoc: isAdHocQr,
+      historicalOnly: isAdHocQr ? false : !sameShift,
     });
   }
   const nodes = [];
@@ -966,6 +780,7 @@ export function evaluateUserDayNodes(user, daySchedule, recordsMap, correctionsM
         fullHours: seg.fullHours ?? EGG_FULL_HOURS,
         eggUnitRmb: Number(seg.eggUnitRmb ?? EGG_UNIT_RMB),
         workstationLabel: record?.workstation_label || seg.workstationLabel || '',
+        adHoc: Boolean(seg.adHoc),
         missingLocation: !record && seg.missingLocation,
         status,
         onLeave,
@@ -1054,15 +869,47 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
   const ctx = loadScheduleContext(db, [user.id], targetDate, targetDate);
   assert(!isEffectivelyExempt(user, ctx.groupsById), '你当前已设置为免签，无需提交签到/签退');
   const daySchedule = resolveUserDaySchedule(user, targetDate, ctx);
-  assert(!daySchedule.isRestDay && daySchedule.segments.length > 0, '今天暂无排班，无需签到');
+  const existingInRec = kind === 'out'
+    ? db.prepare("SELECT * FROM punch_records WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = 'in'")
+      .get(user.id, targetDate, segmentIndex)
+    : null;
+  const isAdHocOut = Boolean(kind === 'out' && existingInRec?.source === 'desk_qr_adhoc');
+  const isDeskQrOut = Boolean(kind === 'out' && existingInRec?.source === 'desk_qr');
 
-  const segment = daySchedule.segments[segmentIndex];
-  assert(Boolean(segment), '指定的时段不存在');
+  let segment = daySchedule.segments[segmentIndex];
+  if (isAdHocOut) {
+    segment = {
+      segmentIndex,
+      start: existingInRec.scheduled_start,
+      end: existingInRec.scheduled_end || '23:59',
+      locationMode: 'fixed',
+      campusArea: false,
+      locationId: existingInRec.location_id,
+      locationName: existingInRec.location_name,
+      workstationLabel: existingInRec.workstation_label || '',
+      missingLocation: false,
+      adHoc: true,
+      inOnLeave: false,
+      outOnLeave: false,
+      inClassExempt: false,
+    };
+  } else {
+    assert(!daySchedule.isRestDay && daySchedule.segments.length > 0, '今天暂无排班，无需签到');
+    assert(Boolean(segment), '指定的时段不存在');
+    if (isDeskQrOut && existingInRec?.location_id) {
+      segment = {
+        ...segment,
+        locationMode: 'fixed',
+        campusArea: false,
+        locationId: existingInRec.location_id,
+        locationName: existingInRec.location_name || segment.locationName,
+        workstationLabel: existingInRec.workstation_label || segment.workstationLabel,
+        missingLocation: false,
+      };
+    }
+  }
   const onLeave = kind === 'in' ? segment.inOnLeave : segment.outOnLeave;
-  const hasExistingIn = kind === 'out' && Boolean(
-    db.prepare("SELECT id FROM punch_records WHERE user_id = ? AND date = ? AND segment_index = ? AND kind = 'in'")
-      .get(user.id, targetDate, segmentIndex),
-  );
+  const hasExistingIn = Boolean(existingInRec);
   // 半段请假（已签到、后半段请假）：允许签退以结算实际在岗工时，避免状态机死锁
   assert(!onLeave || hasExistingIn, '该时段已通过请假审批，已自动免签');
   const endMin = timeToMinutes(segment.end);
@@ -1090,12 +937,14 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
         : '签退须在本时段开始至结束后 120 分钟内完成',
   );
 
-  // Strict zero-grace rule
-  const status = kind === 'in' && clock.minutes > start
-    ? 'late'
-    : kind === 'out' && clock.minutes < end
-      ? 'early'
-      : 'normal';
+  // Strict zero-grace rule (ad-hoc QR sessions have no late/early penalty)
+  const status = isAdHocOut
+    ? 'normal'
+    : kind === 'in' && clock.minutes > start
+      ? 'late'
+      : kind === 'out' && clock.minutes < end
+        ? 'early'
+        : 'normal';
 
   let geo;
   if (campus) {
@@ -1136,7 +985,7 @@ export function submitPunch(db, { userId, date, segmentIndex, kind, locationInpu
     longitude: campus ? null : locationInput.longitude,
     coordinate_system: locationInput.coordinateSystem,
     located_at: locationInput.locatedAt,
-    source,
+    source: isAdHocOut && source !== 'demo' ? 'desk_qr_adhoc' : source,
     client_ip: net.clientIp,
     client_subnet: net.clientSubnet,
     network_type: net.networkType,
@@ -1997,49 +1846,5 @@ export function formatReportCsv(report, { site = '基地' } = {}) {
       remark,
     ]);
   }
-  return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
-}
-
-export function formatEggsCsv(report, { site = '基地', reward = '灵石' } = {}) {
-  const header = [
-    '姓名', '工号', '身份', '课题组', '指导教师', `主${site}/工位`, `主${site}日上限(${reward}/天)`, '满额时长(小时)',
-    '统计区间', '累计工时(小时)', '网络异常次数', '满额天数', '超过2小时按比例天数',
-    `有效得${reward}天数`, `工时${reward}`, `签到彩蛋${reward}`, `合计${reward}`,
-  ];
-  const rangeLabel = `${report.from} ~ ${report.to}`;
-  const rows = [header];
-  for (const u of report.byUser) {
-    rows.push([
-      u.name,
-      u.employeeNo,
-      MEMBER_TYPE_LABELS[u.memberType] || u.memberType,
-      u.researchGroup,
-      u.advisorName,
-      [u.primaryLocationName, u.primaryWorkstationLabel].filter(Boolean).join(' · '),
-      u.primaryLocationId ? u.primaryEggUnitRmb ?? EGG_UNIT_RMB : '',
-      u.fullHourTargets?.join('、') || '',
-      rangeLabel,
-      u.totalHours.toFixed(2),
-      u.networkAnomalies || 0,
-      u.fullDays,
-      u.partialDays,
-      u.qualifiedDays,
-      Number(u.workEggs || 0).toFixed(2),
-      Number(u.bonusEggs || 0).toFixed(2),
-      u.eggDecimal.toFixed(2),
-    ]);
-  }
-  rows.push([
-    '合计', '', '', '', '', '', '', '',
-    rangeLabel,
-    report.totals.totalHours.toFixed(2),
-    report.totals.networkAnomalies || 0,
-    report.totals.fullDays,
-    report.totals.partialDays,
-    report.totals.qualifiedDays,
-    Number(report.totals.workEggs || 0).toFixed(2),
-    Number(report.totals.bonusEggs || 0).toFixed(2),
-    report.totals.eggDecimal.toFixed(2),
-  ]);
   return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
 }

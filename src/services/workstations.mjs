@@ -1,10 +1,9 @@
-import { getAcademicCalendar, getUserRegularCourses, replaceRegularRows, validateRegularCourses } from './courses.mjs';
 import { trackCampusSeats, hasCampusRule } from './campus.mjs';
 import { getTerms } from './terms.mjs';
 import { randomUUID } from 'node:crypto';
-import { IMU_CLASS_SLOTS, formatPrefixedSeatCode, withTransaction, writeAuditLog } from '../db/index.mjs';
+import { IMU_CLASS_SLOTS, formatPrefixedSeatCode, generateQrToken, withTransaction, writeAuditLog } from '../db/index.mjs';
 import { assert, assertObject, cleanText, cleanNumber } from './errors.mjs';
-import { validDate, isoWeekday } from './geo.mjs';
+import { validDate } from './geo.mjs';
 import { loadScheduleContext, resolveUserDaySchedule, isEffectivelyExempt, getEffectiveDayCourses } from './schedule-engine.mjs';
 import { loadRecordsAndCorrections, evaluateUserDayNodes, latestPunch } from './attendance.mjs';
 
@@ -13,24 +12,6 @@ export const SEAT_TYPE_LABELS = {
   shared: '共享工位',
   flexible: '临时工位',
 };
-
-export function isoWeekNumber(isoDate) {
-  const d = new Date(`${isoDate}T00:00:00.000Z`);
-  const dayNum = d.getUTCDay() || 7;
-  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  return Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
-}
-
-export function courseAppliesOnDate(course, isoDate) {
-  if (course.weekday !== isoWeekday(isoDate)) return false;
-  const weekNum = course.semesterStart
-    ? 1 + Math.floor((Date.parse(isoDate) - Date.parse(course.semesterStart)) / 604800000)
-    : isoWeekNumber(isoDate);
-  if (course.semesterStart && (weekNum < course.startWeek || weekNum > course.endWeek)) return false;
-  if (course.week_parity === 'all' || !course.week_parity) return true;
-  return course.week_parity === 'odd' ? weekNum % 2 === 1 : weekNum % 2 === 0;
-}
 
 export function parseLayoutJson(raw) {
   if (!raw) return null;
@@ -99,7 +80,7 @@ export function saveLocationLayout(db, actor, locationId, input) {
   return layout;
 }
 
-export function listWorkstations(db, { locationId = '', includeInactive = false } = {}) {
+export function listWorkstations(db, { locationId = '', includeInactive = false, includeQrToken = false } = {}) {
   const where = [];
   const params = [];
   if (locationId) { where.push('w.location_id = ?'); params.push(locationId); }
@@ -148,9 +129,33 @@ export function listWorkstations(db, { locationId = '', includeInactive = false 
     capacity: d.capacity,
     sortOrder: d.sort_order,
     note: d.note,
+    ...(includeQrToken ? { qrToken: d.qr_token || '' } : {}),
     active: Boolean(d.active),
     assignees: byDesk.get(d.id) || [],
   }));
+}
+
+export function rotateWorkstationQrToken(db, actor, id) {
+  const ws = db.prepare(`
+    SELECT w.id, w.code, w.location_id, l.name AS location_name, l.seat_prefix
+    FROM workstations w
+    JOIN locations l ON l.id = w.location_id
+    WHERE w.id = ? AND w.active = 1
+  `).get(id);
+  assert(Boolean(ws), '工位不存在或已停用', 404);
+  const nextToken = generateQrToken();
+  const now = new Date().toISOString();
+  db.prepare('UPDATE workstations SET qr_token = ?, updated_at = ? WHERE id = ?').run(nextToken, now, id);
+  const displayCode = formatPrefixedSeatCode(ws.seat_prefix, ws.code);
+  writeAuditLog(db, {
+    actorId: actor.userId,
+    actorName: actor.name,
+    action: 'workstation.qr.rotate',
+    targetType: 'workstation',
+    targetId: id,
+    summary: `重置工位「${ws.location_name} · ${displayCode}」的打卡二维码`,
+  });
+  return { id, displayCode, locationId: ws.location_id, qrToken: nextToken };
 }
 
 export function saveWorkstation(db, actor, id, input) {
@@ -202,9 +207,9 @@ export function saveWorkstation(db, actor, id, input) {
     } else {
       targetId = randomUUID();
       db.prepare(`
-        INSERT INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, active, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(targetId, locationId, zone, buildingRoom, code, seatType, capacity, sortOrder, note, now, now);
+        INSERT INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, qr_token, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(targetId, locationId, zone, buildingRoom, code, seatType, capacity, sortOrder, note, generateQrToken(), now, now);
     }
 
     if (assigneeIds !== null) {
@@ -295,11 +300,11 @@ export function batchCreateWorkstations(db, actor, input) {
   return withTransaction(db, () => {
     let created = 0;
     const stmt = db.prepare(`
-      INSERT OR IGNORE INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, '', 1, ?, ?)
+      INSERT OR IGNORE INTO workstations(id, location_id, zone, building_room, code, seat_type, capacity, sort_order, note, qr_token, active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, '', ?, 1, ?, ?)
     `);
     codes.forEach((code, idx) => {
-      const info = stmt.run(randomUUID(), locationId, zone, buildingRoom, code, seatType, idx * 10, now, now);
+      const info = stmt.run(randomUUID(), locationId, zone, buildingRoom, code, seatType, idx * 10, generateQrToken(), now, now);
       if (info.changes > 0) created++;
     });
     writeAuditLog(db, {
@@ -455,27 +460,6 @@ export function getUserWorkstations(db, userId) {
       note: r.assignment_note || '',
       label: [displayCode, r.building_room].filter(Boolean).join(' · '),
     };
-  });
-}
-
-export const getUserCourses = getUserRegularCourses;
-
-export function saveUserCourses(db, actor, userId, courses) {
-  const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(userId);
-  assert(Boolean(user), '成员不存在', 404);
-  const cleaned = validateRegularCourses(courses, getAcademicCalendar(db));
-  const now = new Date().toISOString();
-  return withTransaction(db, () => {
-    replaceRegularRows(db, userId, cleaned, now);
-    writeAuditLog(db, {
-      actorId: actor.userId,
-      actorName: actor.name,
-      action: 'user.courses.update',
-      targetType: 'user',
-      targetId: userId,
-      summary: `更新 ${user.name} 的课表（${cleaned.length} 节课程）`,
-    });
-    return getUserCourses(db, userId);
   });
 }
 

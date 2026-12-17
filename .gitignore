@@ -16,3 +16,5 @@ test-results/
 backups/
 runtime/
 certbot-venv/
+frontend/dist-timetable/
+frontend/dist-payroll/

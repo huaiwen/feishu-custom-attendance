@@ -1,0 +1,24 @@
+[Unit]
+Description=Feishu Payroll
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=custom-attendance
+Group=custom-attendance
+WorkingDirectory=/opt/custom-attendance
+EnvironmentFile=/opt/custom-attendance/.env.payroll
+Environment=NODE_ENV=production PAYROLL_PORT=4175
+ExecStart=/opt/custom-attendance/runtime/node/bin/node /opt/custom-attendance/apps/payroll/server.mjs
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/custom-attendance/data
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

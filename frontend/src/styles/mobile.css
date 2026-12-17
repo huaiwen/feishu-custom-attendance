@@ -88,16 +88,6 @@
   .m-native-field svg { display:none; }
 }
 @media (max-width:820px) {
-  .ud-tabs.timetable-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
-  .ud-tabs.timetable-tabs .ud-tab { padding:0 2px; font-size:14px; }
-  .course-target.ud-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
-  .course-target > span { display:none; }
-  .course-target.ud-toolbar select { width:100% !important; font-size:15px; }
-  .courses-page .ud-toolbar { padding:10px 12px; }
-  .courses-page .ud-banner { padding:10px 12px; font-size:13px; }
-  .courses-page .ud-banner span { font-size:13px !important; }
-  .courses-page .ud-toolbar .ud-btn { font-size:13px; }
-  .courses-page .ud-toolbar .ud-btn.primary:only-child { min-height:42px; }
   .m-range { width:100%; font-size:13px; color:var(--ink-secondary); }
   .m-range .m-native-field { margin-top:5px; }
   .m-place-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; padding:12px; margin-bottom:12px; }
@@ -126,12 +116,11 @@
   .m-roster-list .m-inline { min-height:48px; gap:4px 8px; }
   .m-roster-list .m-inline strong { font-size:14px; color:var(--ink-primary); }
   .m-status-filter { min-height:44px; max-width:52%; color:var(--lark-blue); background:white; border:0; text-align:right; font-size:15px; }
-  .courses-page .m-picker select.ud-select { width:100% !important; }
 }
 
 @media (max-width:820px) {
-  .m-report-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:3px; padding:3px; margin-bottom:10px; background:#e6e9ef; border-radius:10px; }
-  .m-report-tabs.manager { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .m-report-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; padding:3px; margin-bottom:10px; background:#e6e9ef; border-radius:10px; }
+  .m-report-tabs.manager { grid-template-columns:repeat(5,minmax(0,1fr)); }
   .m-report-tabs button { border:0; border-radius:7px; color:var(--ink-secondary); font-size:14px; font-weight:500; line-height:1.35; background:none; overflow-wrap:anywhere; min-height:40px; padding:4px; }
   .m-report-tabs button[aria-pressed=true] { color:var(--lark-blue); font-weight:600; background:white; box-shadow:0 1px 3px #131d381a; }
   .m-report-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin-bottom:10px; }
@@ -191,7 +180,6 @@
   .reminder-settings form, .reminder-settings form > div { grid-template-columns:minmax(0,1fr); min-width:0; }
   .reminder-settings .ud-select { width:100%; }
   .reminder-settings input[type=checkbox] { width:18px; height:18px; flex-shrink:0; }
-  .course-target .m-picker { min-width:0; }
   .lark-content .m-picker select.ud-select { min-height:0; font-size:16px; appearance:none; box-sizing:border-box; background:none; }
 }
 

@@ -2,14 +2,6 @@ export type UserRole = 'user' | 'group_admin' | 'org_admin';
 export type MemberType = 'teacher' | 'phd' | 'master' | 'staff' | 'visitor';
 export type SeatType = 'dedicated' | 'shared' | 'flexible';
 
-export interface ClassSlot {
-  index: number;
-  label: string;
-  period: 'am' | 'pm';
-  start: string;
-  end: string;
-}
-
 export interface SessionInfo {
   openId: string;
   userId: string | null;
@@ -47,7 +39,6 @@ export interface BootstrapData {
   now: string;
   session: SessionInfo;
   unreadNotificationsCount?: number;
-  classSlots: ClassSlot[];
   memberTypeLabels: Record<string, string>;
   correctionReasons: Record<string, string>;
   previewGroups: Array<{ id: string; name: string }>;
@@ -112,7 +103,6 @@ export interface UserProfile {
   notes: string;
   active: boolean;
   workstations: UserWorkstation[];
-  coursesCount: number;
 }
 
 export interface LayoutCell {
@@ -210,6 +200,7 @@ export interface AttendanceNode {
   locationShortName: string;
   locationColor: string;
   workstationLabel: string;
+  adHoc?: boolean;
   missingLocation: boolean;
   status: 'normal' | 'late' | 'early' | 'missing' | 'pending' | 'on_leave' | 'in_class';
   onLeave: boolean;
@@ -244,78 +235,61 @@ export interface AttendanceNode {
   } | null;
 }
 
-export interface CourseItem {
-  id?: string;
-  weekday: number;
-  slotIndex: number;
-  courseName: string;
-  classroom: string;
-  weekParity: 'all' | 'odd' | 'even';
-  semesterStart?: string;
-  startWeek?: number;
-  endWeek?: number;
-  note?: string;
+export interface DeskQrInspectData {
+  today: string;
+  period: 'am' | 'pm';
+  desk: {
+    id: string;
+    code: string;
+    displayCode: string;
+    workstationLabel: string;
+    zone: string;
+    buildingRoom: string;
+    seatType: SeatType;
+    seatTypeLabel: string;
+    capacity: number;
+    locationId: string;
+    locationName: string;
+    locationShortName: string;
+    locationAddress: string;
+    locationRadius: number;
+    indoorTolerant: boolean;
+    eggUnitRmb: number;
+    fullHours: number;
+    rewardLabel: string;
+    siteLabel: string;
+  };
+  available: boolean;
+  canPunch: boolean;
+  action: 'punch_in' | 'ad_hoc_in' | 'punch_out' | 'occupied' | 'blocked_active_elsewhere' | 'exempt';
+  mode: 'scheduled' | 'adhoc' | 'none';
+  segmentIndex?: number;
+  scheduledStart?: string;
+  scheduledEnd?: string;
+  checkedInAt?: string;
+  willBeLate?: boolean;
+  willBeEarly?: boolean;
+  isAssignedToMe?: boolean;
+  occupiedCount?: number;
+  activeLocationName?: string;
+  message: string;
 }
 
-export interface ExamCourseItem {
-  id?: string;
-  examDate: string;
-  slotIndex: number;
-  courseName: string;
-  classroom: string;
-  note?: string;
-}
-
-export interface CourseChangeRequest {
+export interface DeskQrSheetItem {
   id: string;
-  userId: string;
-  userName: string;
-  employeeNo: string;
-  groupId: string;
-  groupName: string;
-  kind: 'regular' | 'exam';
-  approverScope: 'teacher_group' | 'group_leader';
-  approverLabel: string;
-  status: 'pending' | 'approved' | 'rejected' | 'canceled';
-  reason: string;
-  payload: {
-    courses?: any[];
-    examStartDate?: string;
-    examEndDate?: string;
-  };
-  prevSnapshot: {
-    courses?: any[];
-    examStartDate?: string;
-    examEndDate?: string;
-  };
-  reviewerId: string | null;
-  reviewerName: string;
-  reviewNote: string;
-  reviewedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  canReview: boolean;
-  canCancel: boolean;
-}
-
-export interface AcademicCalendar { semesterStart: string; weekCount: number }
-
-export interface CourseBundle {
-  calendar: AcademicCalendar;
-  slots: ClassSlot[];
-  courses: CourseItem[];
-  regular: {
-    courses: CourseItem[];
-    locked: boolean;
-    lockedAt: string | null;
-    pendingRequest: CourseChangeRequest | null;
-  };
-  exam: {
-    courses: ExamCourseItem[];
-    locked: boolean;
-    lockedAt: string | null;
-    examStartDate: string;
-    examEndDate: string;
-    pendingRequest: CourseChangeRequest | null;
-  };
+  locationId: string;
+  locationName: string;
+  locationShortName: string;
+  code: string;
+  displayCode: string;
+  zone: string;
+  buildingRoom: string;
+  seatType: SeatType;
+  seatTypeLabel: string;
+  capacity: number;
+  assignees: string[];
+  eggUnitRmb: number;
+  fullHours: number;
+  qrToken: string;
+  qrUrl: string;
 }

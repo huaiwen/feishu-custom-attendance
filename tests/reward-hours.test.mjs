@@ -1,10 +1,12 @@
+import { payrollFixture } from './payroll-fixture.mjs';
+import { computeUserMonthSettlement, formatEggsCsv, requestMonthlyWithdrawal, markWithdrawalPaid } from '../apps/payroll/settlement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAttendanceServer } from '../src/server.mjs';
 import { upsertScheduleOverrides } from '../src/services/schedule-engine.mjs';
 import { loadRewardHours, fullHoursFor, setRewardHours } from '../src/services/reward-hours.mjs';
 import { buildAttendanceReport, buildUserEggSummary, buildUserMonthlyCalendar, computeDayEggStats,
-  computeUserMonthSettlement, formatEggsCsv, requestMonthlyWithdrawal, markWithdrawalPaid, adminDirectCorrect, correctionOptions, createCorrectionRequest, reviewCorrectionRequest, submitPunch } from '../src/services/attendance.mjs';
+  adminDirectCorrect, correctionOptions, createCorrectionRequest, reviewCorrectionRequest, submitPunch } from '../src/services/attendance.mjs';
 
 const day='2026-12-09', next='2026-12-10', month='2026-12';
 const school='loc-imu-cs', dorm='loc-jiwei-bd', uid='demo-stu3';
@@ -154,13 +156,18 @@ test('独立奖励入口限组织管理员，拦截无效、过期和预览写�
   db.prepare("INSERT INTO location_admins(location_id,user_id) VALUES (?,'demo-lead')").run(school);
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const origin=`http://127.0.0.1:${server.address().port}`;
+  const payroll=await payrollFixture(t,db,{demo:true});
   const call=async(who,path,method='GET',body,preview='')=>{
+    const salary=path.endsWith('/reward') || path==='/rates';
+    if (path==='/rates') path='';
     const headers={Origin:origin,'Content-Type':'application/json','X-Demo-User':'ou_demo_'+who};
     if(preview) headers['X-Attendance-Preview']=preview;
-    const r=await fetch(origin+'/api/locations'+path,{method,headers,body:JSON.stringify(body)});
+    if (salary) headers.Origin=new URL(payroll.base).origin;
+    const r=await fetch((salary?payroll.base:origin)+'/api/locations'+path,{method,headers,body:JSON.stringify(body)});
     return {status:r.status,data:await r.json()};
   };
-  const read=async id=>(await call('admin','')).data.locations.find(l=>l.id===id);
+  const read=async id=>({...((await call('admin','')).data.locations.find(l=>l.id===id)),
+    ...((await call('admin','/rates')).data.locations.find(l=>l.id===id))});
   const scope=()=>db.prepare('SELECT name,latitude,longitude,layout_json,radius,coordinate_system,allowed_ips FROM locations WHERE id=?').get(school);
   const original=scope();
   const data={fullHours:6.5,eggUnitRmb:65,expectedFullHours:8,expectedUnit:50};
@@ -182,17 +189,18 @@ test('独立奖励入口限组织管理员，拦截无效、过期和预览写�
   assert.equal((await save('admin',{expectedUnit:65,eggUnitRmb:70})).status,409);
   assert.equal((await read(school)).eggUnitRmb,65);
   assert.deepEqual(scope(),original);
-  const payload={name:'新宿舍',latitude:40,longitude:110,radius:150,fullHours:5,eggUnitRmb:30};
+  const payload={name:'新宿舍',latitude:40,longitude:110,radius:150};
   const added=await call('admin','','POST',payload);
   assert.equal(added.status,200);
   const id=added.data.id;
-  assert.equal((await read(id)).fullHours,5);
-  assert.equal((await call('admin','/'+id,'PATCH',{...payload,fullHours:2,radius:500})).status,400);
+  assert.equal((await read(id)).fullHours,8);
+  const change=async hours=>call('admin','/'+id+'/reward','PUT',{...data,fullHours:hours,eggUnitRmb:30});
+  assert.equal((await change(2)).status,400);
+  assert.equal((await change(7)).status,200);
+  assert.equal((await read(id)).fullHours,7);
+  assert.equal((await call('admin','/'+id,'PATCH',{...payload,fullHours:2,radius:500})).status,403);
   assert.equal((await read(id)).radius,150);
-  assert.equal((await call('admin','/'+id,'PATCH',{...payload,fullHours:7})).status,200);
+  assert.equal((await call('admin','/'+id,'PATCH',payload)).status,200);
   assert.equal((await read(id)).fullHours,7);
-  const {fullHours,...legacy}=payload;
-  assert.equal((await call('admin','/'+id,'PATCH',legacy)).status,200);
-  assert.equal((await read(id)).fullHours,7);
+  assert.equal((await read(id)).eggUnitRmb,30);
 });
-

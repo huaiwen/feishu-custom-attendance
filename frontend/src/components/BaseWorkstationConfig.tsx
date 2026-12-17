@@ -1,17 +1,19 @@
 import { SeatMap } from '../components/SeatMap';
 import { labelsFor } from '../terms';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Armchair, Plus, Layers, Edit3, Trash2, Search, X } from 'lucide-react';
+import { ArrowLeft, Armchair, Plus, Layers, Edit3, Trash2, Search, X, QrCode } from 'lucide-react';
 import { api } from '../api/client';
 import type { BootstrapData, LocationItem, LocationLayout, UserProfile } from '../types';
 import { Drawer } from './Drawer';
 import { FloorplanBoard } from './FloorplanBoard';
+import { DeskQrPrintDrawer } from './DeskQrPrintDrawer';
 
 interface Props {
   boot: BootstrapData;
   location: LocationItem;
   onBack: () => void;
   onChanged: () => void;
+  onSimulateDeskQr?: (token: string) => void;
   onToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }
 
@@ -43,7 +45,7 @@ function expandSeatCodes(raw: string): string[] {
   return [...new Set(out)];
 }
 
-export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToast }: Props) {
+export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onSimulateDeskQr, onToast }: Props) {
   const labels = labelsFor(boot);
   const [board, setBoard] = useState<any>(null);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -53,6 +55,7 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
 
   const [deskDrawer, setDeskDrawer] = useState<any>(null);
   const [batchDrawer, setBatchDrawer] = useState(false);
+  const [qrSheetOpen, setQrSheetOpen] = useState(false);
 
   const [formZone, setFormZone] = useState('');
   const [formRoom, setFormRoom] = useState('');
@@ -220,6 +223,9 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
             {board && <span className="ud-tag gray">{board.workstations?.length || 0} 个工位</span>}
           </div>
           <div style={{ display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
+            <button type="button" className="ud-btn sm" onClick={() => setQrSheetOpen(true)}>
+              <QrCode size={14} />工位二维码 / 打印桌牌
+            </button>
             <button type="button" className="ud-btn sm" onClick={openBatch}>
               <Layers size={14} />批量建工位
             </button>
@@ -469,6 +475,16 @@ export function BaseWorkstationConfig({ boot, location, onBack, onChanged, onToa
           </div>
         </form>
       </Drawer>
+
+      <DeskQrPrintDrawer
+        boot={boot}
+        open={qrSheetOpen}
+        locationId={location.id}
+        locationName={location.name}
+        onClose={() => setQrSheetOpen(false)}
+        onSimulateScan={onSimulateDeskQr}
+        onToast={onToast}
+      />
     </div>
   );
 }

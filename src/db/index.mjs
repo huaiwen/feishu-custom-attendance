@@ -2,8 +2,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { clockParts } from '../services/geo.mjs';
+
+export function generateQrToken() {
+  return randomBytes(18).toString('base64url');
+}
 
 const DB_DIR = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(DB_DIR, 'schema.sql'), 'utf8');
@@ -25,6 +29,22 @@ export function formatPrefixedSeatCode(prefix, code) {
   return `${p}-${c}`;
 }
 
+// TEMP triggers belong to one SQLite connection. Install this on every
+// connection allowed to change daily caps, including the payroll process.
+export function installPunchRateProtection(db) {
+  // Copy on price change, including pre-upgrade punches. No backfill, persistent
+  // schema change or startup write. The same transaction protects the old rate.
+  db.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS preserve_punch_rate BEFORE UPDATE OF egg_unit_rmb ON main.locations
+    WHEN OLD.egg_unit_rmb IS NOT NEW.egg_unit_rmb
+    BEGIN
+      INSERT OR IGNORE INTO kv_meta(key, value, updated_at)
+      SELECT 'punch_rate:' || id, CAST(OLD.egg_unit_rmb AS TEXT), strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      FROM punch_records WHERE location_id = OLD.id;
+    END;
+  `);
+}
+
 export function openDatabase(dbPath, { mode = 'feishu', seedDemo = mode === 'demo' } = {}) {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
@@ -39,20 +59,20 @@ export function openDatabase(dbPath, { mode = 'feishu', seedDemo = mode === 'dem
   db.exec(SCHEMA_SQL);
   ensureMigrations(db);
 
-  // Copy on price change, including pre-upgrade punches. No backfill, persistent
-  // schema change or startup write. The same transaction protects the old rate.
-  db.exec(`
-    CREATE TEMP TRIGGER preserve_punch_rate BEFORE UPDATE OF egg_unit_rmb ON main.locations
-    WHEN OLD.egg_unit_rmb IS NOT NEW.egg_unit_rmb
-    BEGIN
-      INSERT OR IGNORE INTO kv_meta(key, value, updated_at)
-      SELECT 'punch_rate:' || id, CAST(OLD.egg_unit_rmb AS TEXT), strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      FROM punch_records WHERE location_id = OLD.id;
-    END;
-  `);
+  installPunchRateProtection(db);
 
   ensureDefaultData(db, { mode, seedDemo });
+  backfillWorkstationQrTokens(db);
   return db;
+}
+
+function backfillWorkstationQrTokens(db) {
+  const missing = db.prepare("SELECT id FROM workstations WHERE qr_token IS NULL OR qr_token = ''").all();
+  if (missing.length === 0) return;
+  const upd = db.prepare('UPDATE workstations SET qr_token = ? WHERE id = ?');
+  for (const row of missing) {
+    upd.run(generateQrToken(), row.id);
+  }
 }
 
 function ensureColumn(db, table, column, definition) {
@@ -86,6 +106,9 @@ function ensureMigrations(db) {
   ensureColumn(db, 'correction_requests', 'used_coupon', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'reminder_preferences', 'reminder_mode', "TEXT NOT NULL DEFAULT 'low_noise'");
   ensureColumn(db, 'reminder_preferences', 'signout_rescue_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'workstations', 'qr_token', "TEXT NOT NULL DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_workstations_qr_token ON workstations(qr_token) WHERE qr_token != ''");
+  backfillWorkstationQrTokens(db);
 
   // Auto-lock existing regular timetables for users who already configured courses before lock feature rollout
   const nowIso = new Date().toISOString();

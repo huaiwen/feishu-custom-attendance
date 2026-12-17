@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { ChevronLeft, ChevronRight, ChevronDown, Plus } from 'lucide-react';
-import type { AcademicCalendar, BootstrapData, CourseItem, ExamCourseItem } from '../types';
-import { Drawer } from './Drawer';
-import { useMobile } from './MobileUI';
+import type { AcademicCalendar, BootstrapData, CourseItem, ExamCourseItem } from './types';
+import { Drawer } from '../components/Drawer';
+import { useMobile } from '../components/MobileUI';
 
 type Period = { start: string; end: string };
 type Props = {
@@ -165,15 +165,15 @@ export function WeeklyTimetable({ boot, calendar, courses, exams, period, own, e
       {editExams ? <button type="button" className="week-link" onClick={openRange}>{examPeriod ? '调整考试周' : '填写考试周'}</button> :
         examPeriod && !oldPeriod ? <button className="week-link" onClick={()=>setWeek(examPeriod[0])}>查看考试</button> : null}
     </div>
-    {grid[0]?.some(c=>c.inExam) && <p className="week-hint">考试周内暂停常规课免签，点格子登记考试。</p>}
-    <table className="week-grid" aria-label={`第 ${week} 周课表`}>
+    {grid[0]?.some(c=>c.inExam) && <p className="week-hint">考试周内暂停常规课程，仅显示已安排的考试。</p>}
+    <table key={week} className="week-grid" aria-label={`第 ${week} 周课表`}>
       <thead><tr><th scope="col">节次</th>{weekdays.map((label,i) =>
         <th scope="col" key={label} className={dateAt(week,i+1)===boot.today?'is-today':''}>
           {label}<small>{dateAt(week,i+1).slice(-2)}</small>
         </th>)}</tr></thead>
       <tbody>{grid.map((cells,index) => <tr key={index}>
         <th scope="row">{boot.classSlots[index].index*2-1}–{boot.classSlots[index].index*2}
-          <small>{boot.classSlots[index].start}</small></th>
+          <small>{boot.classSlots[index].start}</small>{!mobile && <small>{boot.classSlots[index].end}</small>}</th>
         {cells.map(cell => {
           const item = cell.inExam ? cell.exam : cell.course;
           const enabled = cell.inExam ? editExams : editCourses;
@@ -181,7 +181,7 @@ export function WeeklyTimetable({ boot, calendar, courses, exams, period, own, e
           return <td key={cell.day}><button type="button" className={item ? (cell.inExam ? 'has-exam' : 'has-course') : ''}
             aria-label={`${weekdays[cell.day-1]} ${slotLabel(cell.slot)} ${item?.courseName || (enabled ? '添加' : '无') + kind}`}
             disabled={!item && !enabled} onClick={()=>open(cell)}>
-            {item ? (mobile ? (cell.inExam ? '考' : '课') : item.courseName) : enabled ? <Plus size={15} aria-hidden="true"/> : '–'}
+            {item ? (mobile ? <span>{cell.inExam ? '考' : item.courseName.slice(0,2)}</span> : <span>{item.courseName}{item.classroom && <small>{item.classroom}</small>}</span>) : enabled ? <Plus size={15} aria-hidden="true"/> : '–'}
           </button></td>;
         })}
       </tr>)}</tbody>
@@ -213,7 +213,7 @@ export function WeeklyTimetable({ boot, calendar, courses, exams, period, own, e
       footer={<><button className="ud-btn" onClick={()=>setExamRange(null)}>取消</button>
         <button className="ud-btn primary" onClick={savePeriod}>确定周次</button></>}>
       {examRange && weekFields(examRange,setExamRange)}
-      <p className="week-hint">选好起止周后，在周历里点对应节次添加考试。考试周内只有登记了考试的时段可以免签。</p>
+      <p className="week-hint">选好起止周后，在周历里点对应节次添加考试。考试周内仅按考试安排计算考勤。</p>
       {error && <p role="alert" className="week-error">{error}</p>}
     </Drawer>
     <Drawer open={!!editing} title={editing ? `${weekdays[editing.day-1] || ''} · ${slotLabel(editing.slot)}` : ''}

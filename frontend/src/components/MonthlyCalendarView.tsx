@@ -2,7 +2,7 @@ import { SeatMapLink } from '../components/SeatMap';
 import { MobileSearch, useMobile } from './MobileUI';
 import { labelsFor } from '../terms';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar, Gem, Wifi, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, MapPin, Armchair, Clock, Calendar, Wifi, Search, X } from 'lucide-react';
 import { api, formatShanghaiTime } from '../api/client';
 import type { AttendanceNode, BootstrapData } from '../types';
 import { StatusTag } from './StatusTag';
@@ -135,8 +135,6 @@ export function MonthlyCalendarView({ boot, users = [], initialUserId = '', init
     [data, selectedDate],
   );
 
-  const targets = data?.summary?.fullHourTargets || [];
-  const rateNote = targets.length ? `满额时长 ${targets.join('、')} 小时 · 下月初领取` : '按每日签到地点折算，下月初领取';
   const noMatches = isManager && !!memberSearch.trim() && !filteredUsers.length;
   const selectedMember = users.find(u => u.id === selectedUserId);
   const memberOptions = (
@@ -158,34 +156,6 @@ export function MonthlyCalendarView({ boot, users = [], initialUserId = '', init
                 ))}
               </select>
   );
-  const rewardStatus = data?.summary && (data.withdrawal?.status === 'paid' ? (
-                <span className="ud-tag green">已发 {data.withdrawal.totalStones} {labels.reward}{data.withdrawal.difference ? ` · 差额 ${data.withdrawal.difference} 待核对` : ''}</span>
-              ) : data.withdrawal?.status === 'requested' ? (
-                <span className="ud-tag blue">领取待发放</span>
-              ) : data.withdrawal?.canRequest && data.user?.id === boot.session.userId ? (
-                <button
-                  type="button"
-                  className="ud-btn primary sm"
-                  style={{ padding: '1px 8px', height: 22, fontSize: 11 }}
-                  disabled={requesting}
-                  onClick={async () => {
-                    const id = requestId.current;
-                    setRequesting(true);
-                    try {
-                      await api('/api/withdrawals/request', { month });
-                      onToast(`已申请领取 ${month} ${labels.reward}`, 'success');
-                      if (id === requestId.current) await load();
-                    } catch (e: any) {
-                      onToast(e.message || '申请领取失败', 'error');
-                    } finally { setRequesting(false); }
-                  }}
-                >
-                  申请领取
-                </button>
-              ) : (
-                <span>{rateNote}</span>
-              ));
-
   return (
     <div className={mobile ? 'm-calendar' : undefined} style={{ display: 'grid', gap: mobile ? 9 : 14 }}>
       {/* Month Switcher & Member Picker */}
@@ -249,37 +219,29 @@ export function MonthlyCalendarView({ boot, users = [], initialUserId = '', init
       {noMatches ? <p role="status" className="m-empty">没有匹配的成员，请换个关键词。</p> : <>
       {mobile && data?.summary && <div className="ud-card m-report-kpi">
         <div className="m-metrics">
-          <div><strong>{data.summary.eggLabel}</strong>{labels.reward}</div>
+          <div><strong>{data.summary.classDays}</strong>上课天数</div>
           <div><strong>{data.summary.totalHours}</strong>工时 (h)</div>
           <div><strong>{data.summary.normalDays}</strong>正常天数</div>
           <div><strong>{data.summary.missingDays + data.summary.lateEarlyDays}</strong>异常天数</div>
         </div>
-        {['paid','requested'].includes(data.withdrawal?.status) || (data.withdrawal?.canRequest && data.user?.id === boot.session.userId)
-          ? <div className="m-inline">{rewardStatus}</div> : null}
         <details className="m-fold">
-          <summary>本月明细与领取规则<ChevronDown size={16} className="m-chevron"/></summary>
+          <summary>本月考勤明细<ChevronDown size={16} className="m-chevron"/></summary>
           <div className="m-meta">缺卡 {data.summary.missingDays} 天 · 晚到或早退 {data.summary.lateEarlyDays} 天</div>
           <div className="m-meta">上课 {data.summary.classDays} 天 · 请假 {data.summary.leaveDays} 天，免签不计缺卡</div>
-          <div className="m-meta">满额 {data.summary.fullDays} 天 · 比例折算 {data.summary.partialDays} 天</div>
-          <div className="m-meta">{rateNote}</div>
         </details>
       </div>}
       {!mobile && data?.summary && (
         <div className="ud-kpi-grid" style={{ marginBottom: 0 }}>
           <div className="ud-kpi">
-            <div className="ud-kpi-label" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Gem size={13} color="var(--purple-ink)" />本月{labels.reward}
-            </div>
-            <div className="ud-kpi-value" style={{ color: 'var(--purple-ink)' }}>{data.summary.eggLabel} {labels.reward}</div>
-            <div className="ud-kpi-sub tabular" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              {rewardStatus}
-            </div>
+            <div className="ud-kpi-label">本月补签</div>
+            <div className="ud-kpi-value">{data.days.filter((d:any)=>d.nodes.some((n:any)=>['manual_correction','coupon_correction'].includes(n.record?.source))).length} 天</div>
+            <div className="ud-kpi-sub">按实际补签日期统计</div>
           </div>
           <div className="ud-kpi">
             <div className="ud-kpi-label">本月累计工时</div>
             <div className="ud-kpi-value blue">{data.summary.totalHours} h</div>
             <div className="ud-kpi-sub tabular">
-              满额 ×{data.summary.fullDays} · 比例折算 ×{data.summary.partialDays}
+              已签退时段合计
             </div>
           </div>
           <div className="ud-kpi">
@@ -363,7 +325,7 @@ export function MonthlyCalendarView({ boot, users = [], initialUserId = '', init
                       key={day.date}
                       aria-pressed={isSelected}
                       aria-current={day.isToday ? 'date' : undefined}
-                      aria-label={`${day.date} ${day.dayStatusLabel || short}${day.eggs > 0 ? ' ' + day.eggLabel + ' ' + labels.reward : ''}`}
+                      aria-label={`${day.date} ${day.dayStatusLabel || short} ${day.hours} 小时`}
                       type="button"
                       onClick={() => selectDay(day.date)}
                       style={{
@@ -411,8 +373,8 @@ export function MonthlyCalendarView({ boot, users = [], initialUserId = '', init
                         </span>
                       </div>
 
-                      <div style={{ minHeight: 14, fontSize: mobile && (day.eggLabel?.length || 0) > 6 ? 9 : 10, fontWeight: 600, color: 'var(--purple-ink)', display: 'inline-flex', alignItems: 'center', gap: 2 }} className="calendar-reward tabular">
-                        {day.eggs > 0 && <>{!mobile && <Gem size={10} />}{day.eggLabel}</>}
+                      <div style={{ minHeight: 14, fontSize: 11, fontWeight: 600 }} className="tabular">
+                        {day.hours > 0 && <>{day.hours} h</>}
                       </div>
                     </button>
                   );
@@ -452,20 +414,10 @@ export function MonthlyCalendarView({ boot, users = [], initialUserId = '', init
                   {selectedDay.ongoingHours > 0 ? `（进行中 +${selectedDay.ongoingHours}h）` : ''}
                 </span>
               )}
-              {selectedDay.eggs > 0 && (
-                <span className="ud-tag purple" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Gem size={11} /> {selectedDay.eggLabel} {labels.reward}
-                </span>
-              )}
             </div>
           </div>
 
           <div className="ud-card-body">
-            {selectedDay.bonusEggs > 0 && (
-              <p className="ud-field-hint" style={{ marginBottom: 10 }}>
-                工时奖励 {selectedDay.workEggs} + 抽查奖励 {selectedDay.bonusEggs} = {selectedDay.eggLabel} {labels.reward}
-              </p>
-            )}
             {selectedDay.exempt ? (
               <div style={{ fontSize: 13, color: 'var(--ink-secondary)', padding: '8px 0' }}>
                 当天已配置免签（{selectedDay.sourceLabel || '免签'}），无需签到签退。

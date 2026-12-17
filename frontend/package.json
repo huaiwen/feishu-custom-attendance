@@ -5,11 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "build": "tsc -b && vite build && vite build --mode timetable && vite build --mode payroll",
+    "preview": "vite preview",
+    "build:timetable": "tsc -b && vite build --mode timetable",
+    "build:payroll": "tsc -b && vite build --mode payroll"
   },
   "dependencies": {
+    "@types/qrcode": "^1.5.6",
     "lucide-react": "^0.511.0",
+    "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

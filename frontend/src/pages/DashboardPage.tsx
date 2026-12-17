@@ -188,16 +188,6 @@ export function DashboardPage({ boot, onNavigate, onToast, onOpenNotifications, 
         </div>
       )}
 
-      {data.pendingCourseRequestsCount > 0 && (
-        <div className="ud-banner" style={{ marginBottom: 12 }}>
-          <Users size={16} style={{ flexShrink: 0, marginTop: 2 }} color="var(--purple-ink)" />
-          <div style={{ flex: 1 }}>
-            有 <strong>{data.pendingCourseRequestsCount}</strong> 条课表修改申请等待你审批。
-          </div>
-          <button className="ud-btn sm primary" onClick={() => onNavigate('courses')}>前往审批课表</button>
-        </div>
-      )}
-
       {alerts.unreachableUsers.length > 0 && (
         <div className="ud-banner danger">
           <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
